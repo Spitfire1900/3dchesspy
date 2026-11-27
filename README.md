@@ -65,6 +65,25 @@ poetry run python -m chess3d      # or: poetry run 3dchesspy
 
 Requirements: Python 3.12+ and a display (uses poetry-managed virtualenv).
 
+### Standalone executable
+
+Build a single self-contained binary (no Python install needed on the
+target machine) with [PyInstaller](https://pyinstaller.org/):
+
+```bash
+poetry run pip install pyinstaller
+poetry run pyinstaller --noconfirm 3dchesspy.spec
+./dist/3dchesspy
+```
+
+The spec file bundles Ursina and all of Panda3D's runtime-loaded display
+and audio plugin libraries. Smoke-test a build without playing it:
+
+```bash
+CHESS3D_SMOKE=4 CHESS3D_SMOKE_SHOT=/tmp/shot.png ./dist/3dchesspy
+```
+
+
 ### Controls
 
 | Action | Input |
