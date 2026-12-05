@@ -29,6 +29,9 @@ hiddenimports += h
 binaries += collect_dynamic_libs('panda3d')
 datas += collect_data_files('panda3d')
 
+# The game's own textures (sky gradient, marble squares, floor).
+datas += [('assets', 'assets')]
+
 a = Analysis(
     ['src/chess3d/__main__.py'],
     pathex=['src'],
