@@ -15,51 +15,74 @@ from __future__ import annotations
 import os
 import sys
 from functools import partial
-from math import cos, radians, sin
+from math import atan2, cos, degrees, hypot, radians, sin
 from pathlib import Path
 
+from panda3d.core import ColorBlendAttrib
+from PIL import Image
 from ursina import (
     BoxCollider,
     Button,
     Entity,
     Text,
+    Texture,
     Ursina,
     Vec2,
     Vec3,
     application,
     camera,
     color,
+    curve,
     destroy,
     invoke,
     mouse,
     time,
     window,
 )
-from ursina.lights import AmbientLight, DirectionalLight
 from ursina.prefabs.sky import Sky
-from ursina.shaders.lit_with_shadows_shader import lit_with_shadows_shader
 from ursina.shaders.unlit_shader import unlit_shader
 
 from chess3d.engine import PROMOTABLE, Color, Game, GameState, Move, MoveKind, Piece, PieceType
 from chess3d.pieces3d import build_piece_mesh
-
-# Softer, cleaner shadows than ursina's defaults: a little more depth bias
-# kills the acne around piece bases, and a wider blur reads as soft light.
-lit_with_shadows_shader.default_input['shadow_bias'] = 0.003
-lit_with_shadows_shader.default_input['shadow_blur'] = 0.008
+from chess3d.shaders import (
+    KEY_DIR,
+    glass_shader,
+    glow_shader,
+    set_camera_position,
+    studio_shader,
+)
 
 # --------------------------------------------------------------- fixed camera
 # The reference look: a symmetric corner view through a moderate lens, so
 # the three boards keep near-identical perspective.  The camera never moves.
-CAM_CENTER = Vec3(-0.6, 0.55, 5.9)
-CAM_YAW = 219.0
-CAM_PITCH = 23.5
-CAM_DIST = 35.5
-HORIZONTAL_FOV = 46.8
+CAM_CENTER = Vec3(0.83, 2.89, 8.16)
+CAM_YAW = 220.5
+CAM_PITCH = 24.0
+CAM_DIST = 57.5
+HORIZONTAL_FOV = 29.6
 
-LEVEL_GAP = 2.1  # vertical spacing between board planes
-BOARD_DX = 0.0  # boards share the same x-axis alignment
-BOARD_DZ = 5.6  # depth offset: the rear of each lower board tucks under the next
+PIECE_SCALE = 1.2  # pieces are drawn bold: nearly a full square wide
+SLAB = 8.4  # glass slab edge length (squares span 8)
+FLOOR_Y = -2.3
+# Horizontal direction shadows fall (away from the key light), unit length.
+_sl = hypot(KEY_DIR[0], KEY_DIR[2])
+SHADOW_DIR = (-KEY_DIR[0] / _sl, -KEY_DIR[2] / _sl)
+PIECE_HEIGHT = {
+    PieceType.PAWN: 0.95,
+    PieceType.ROOK: 1.30,
+    PieceType.KNIGHT: 1.45,
+    PieceType.BISHOP: 1.70,
+    PieceType.QUEEN: 2.05,
+    PieceType.KING: 2.30,
+    PieceType.PRINCE: 1.90,
+    PieceType.PRINCESS: 1.85,
+    PieceType.ABBEY: 1.75,
+    PieceType.CANNON: 1.15,
+    PieceType.GALLEY: 1.10,
+}
+LEVEL_GAP = 4.0  # vertical spacing between board planes
+BOARD_DX = 0.68  # each level steps sideways...
+BOARD_DZ = 7.32  # ...and back, so the cascade steps diagonally across the screen
 BOARD_NAMES = ('Z - Bottom Board', 'Y - Middle Board', 'X - Top Board')
 
 # ------------------------------------------------------------ scene palette
@@ -79,7 +102,6 @@ SELECT_CORE = color.rgba32(215, 240, 255, 220)
 MOVE_MARKER = color.rgba32(70, 255, 60, 215)
 LEVEL_MARKER = color.rgba32(255, 205, 40, 225)
 CAPTURE_MARKER = color.rgba32(255, 70, 70, 235)
-GUIDE_BEAM = color.rgba32(110, 215, 255, 70)
 
 TEXT_MAIN = color.rgb32(216, 225, 241)
 TEXT_DIM = color.rgb32(140, 155, 185)
@@ -127,6 +149,143 @@ def _asset(*parts: str) -> str:
     """Path of a bundled asset relative to the game root (source tree or
     PyInstaller bundle); ursina resolves textures via application.asset_folder."""
     return (Path('assets') / Path(*parts)).as_posix()
+
+
+_WHITE: Texture | None = None
+
+
+def _white_texture() -> Texture:
+    global _WHITE
+    if _WHITE is None:
+        _WHITE = Texture(Image.new('RGBA', (4, 4), (255, 255, 255, 255)))
+    return _WHITE
+
+
+def _glow(entity: Entity, order: int = 20, depth_test: bool = True) -> Entity:
+    """Make ``entity`` an additive, depth-read-only light sprite."""
+    entity.shader = glow_shader
+    entity.set_attrib(
+        ColorBlendAttrib.make(
+            ColorBlendAttrib.M_add, ColorBlendAttrib.O_one, ColorBlendAttrib.O_one
+        )
+    )
+    entity.set_depth_write(False)
+    entity.set_bin('fixed', order)
+    return entity
+
+
+def _soft(entity: Entity, order: int = 10) -> Entity:
+    """Alpha-blended decal (soft shadows): drawn after opaque, never writes depth."""
+    entity.set_depth_write(False)
+    entity.set_bin('fixed', order)
+    return entity
+
+
+def apply_piece_material(root: Entity, white: bool) -> None:
+    """Give every part of a piece the glossy ivory (white) or ebony (black) look."""
+    for child in root.children:
+        if child.texture is None:  # lathe meshes: an unbound sampler reads black
+            child.texture = _white_texture()
+        child.shader = studio_shader
+        child.set_shader_input('gloss', 55.0 if white else 220.0)
+        child.set_shader_input('spec_amount', 0.5 if white else 1.8)
+        child.set_shader_input('reflectivity', 0.15 if white else 0.28)
+        child.set_shader_input('rim_amount', 0.22 if white else 0.22)
+        child.set_shader_input('exposure', 1.0 if white else 0.85)
+
+
+_TEX_CACHE: dict = {}
+PPU = 1600  # panel texture pixels per UI unit
+
+
+def _panel_texture(
+    w: float, h: float, border_rgb, alpha: int, glow: int = 70
+) -> tuple[Texture, float]:
+    """Rounded glassy navy panel with a luminous edge; returns (texture, margin in UI units)."""
+    key = ('panel', round(w, 4), round(h, 4), tuple(border_rgb), alpha, glow)
+    if key in _TEX_CACHE:
+        return _TEX_CACHE[key]
+    from PIL import ImageDraw, ImageFilter
+
+    m = 22
+    pw, ph = int(w * PPU), int(h * PPU)
+    img = Image.new('RGBA', (pw + 2 * m, ph + 2 * m), (0, 0, 0, 0))
+    radius = max(10, int(min(pw, ph) * 0.09))
+    box = (m, m, m + pw, m + ph)
+    halo = Image.new('RGBA', img.size, (0, 0, 0, 0))
+    ImageDraw.Draw(halo).rounded_rectangle(box, radius, outline=(*border_rgb, glow * 3), width=6)
+    halo = halo.filter(ImageFilter.GaussianBlur(7))
+    img = Image.alpha_composite(img, halo)
+    fill = Image.new('RGBA', img.size, (0, 0, 0, 0))
+    grad = Image.new('RGBA', (1, ph))
+    for y in range(ph):
+        t = y / max(1, ph - 1)
+        grad.putpixel(
+            (0, y),
+            (int(14 - 6 * t), int(26 - 10 * t), int(54 - 20 * t), int(alpha * (1 - 0.15 * t))),
+        )
+    fill.paste(grad.resize((pw, ph)), (m, m))
+    mask = Image.new('L', img.size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle(box, radius, fill=255)
+    img = Image.alpha_composite(img, Image.composite(fill, Image.new('RGBA', img.size), mask))
+    ImageDraw.Draw(img).rounded_rectangle(box, radius, outline=(*border_rgb, 235), width=3)
+    tex = Texture(img)
+    _TEX_CACHE[key] = (tex, m / PPU)
+    return _TEX_CACHE[key]
+
+
+def _icon_texture(name: str) -> Texture:
+    """Small white line icons drawn procedurally (supersampled)."""
+    if ('icon', name) in _TEX_CACHE:
+        return _TEX_CACHE[('icon', name)]
+    from math import pi
+
+    from PIL import ImageDraw
+
+    n, ss = 64, 4
+    img = Image.new('RGBA', (n * ss, n * ss), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    c, w = n * ss / 2, 5 * ss
+    white = (235, 242, 255, 255)
+    if name in ('refresh', 'undo'):
+        r = 22 * ss
+        d.arc(
+            (c - r, c - r, c + r, c + r),
+            40 if name == 'refresh' else 20,
+            330 if name == 'refresh' else 300,
+            fill=white,
+            width=w,
+        )
+        ax, ay = c + r * 0.77, c - r * 0.64
+        d.polygon(
+            [(ax - 10 * ss, ay - 8 * ss), (ax + 12 * ss, ay - 6 * ss), (ax + 4 * ss, ay + 14 * ss)],
+            fill=white,
+        )
+    elif name == 'gear':
+        for k in range(8):
+            a = k * pi / 4
+            x, y = c + 24 * ss * __import__('math').cos(a), c + 24 * ss * __import__('math').sin(a)
+            d.ellipse((x - 6 * ss, y - 6 * ss, x + 6 * ss, y + 6 * ss), fill=white)
+        d.ellipse((c - 20 * ss, c - 20 * ss, c + 20 * ss, c + 20 * ss), fill=white)
+        d.ellipse((c - 9 * ss, c - 9 * ss, c + 9 * ss, c + 9 * ss), fill=(0, 0, 0, 0))
+    elif name == 'help':
+        d.ellipse(
+            (c - 27 * ss, c - 27 * ss, c + 27 * ss, c + 27 * ss),
+            outline=(110, 150, 255, 255),
+            width=w,
+        )
+        d.arc((c - 11 * ss, c - 19 * ss, c + 11 * ss, c + 3 * ss), 180, 90, fill=white, width=w)
+        d.line((c, c + 3 * ss, c, c + 8 * ss), fill=white, width=w)
+        d.ellipse((c - 3 * ss, c + 14 * ss, c + 4 * ss, c + 21 * ss), fill=white)
+    elif name == 'quit':
+        d.rectangle((c - 24 * ss, c - 24 * ss, c + 4 * ss, c + 24 * ss), outline=white, width=w)
+        d.line((c - 4 * ss, c, c + 26 * ss, c), fill=white, width=w)
+        d.polygon(
+            [(c + 28 * ss, c), (c + 14 * ss, c - 12 * ss), (c + 14 * ss, c + 12 * ss)], fill=white
+        )
+    tex = Texture(img.resize((n, n), Image.LANCZOS))
+    _TEX_CACHE[('icon', name)] = tex
+    return tex
 
 
 def _clamp(value: float, lo: float, hi: float) -> float:
@@ -206,88 +365,16 @@ class Chess3D:
             model='plane',
             texture=_asset('floor.png'),
             scale=(80, 1, 80),
-            position=(0, -2.0, 7.0),
+            position=(0, FLOOR_Y, 7.0),
             shader=unlit_shader,
         )
 
-        # Key light: warm sun from above and camera-left, casting soft
-        # shadows; plus a cool blue fill and a low ambient so the shadowed
-        # sides stay readable.
-        self.sun = DirectionalLight(shadows=True, shadow_map_resolution=Vec2(4096, 4096))
-        self.sun.position = Vec3(-26, 34, -4)
-        self.sun.look_at(Vec3(0, 2.4, 7))
-        self.sun.color = color.rgb32(225, 215, 195)
-        fill = DirectionalLight(shadows=False)
-        fill.position = Vec3(30, 14, -12)
-        fill.look_at(Vec3(0, 2.4, 7))
-        fill.color = color.rgb32(80, 115, 180)
-        # Cool rim light from the camera side so dark pieces keep readable
-        # silhouettes against the boards.
-        rim = DirectionalLight(shadows=False)
-        rim.position = Vec3(-25, 18, -30)
-        rim.look_at(Vec3(0, 2.4, 7))
-        rim.color = color.rgb32(130, 170, 220)
-        AmbientLight(color=color.rgb32(50, 57, 72))
-
-        # Everything board-related hangs under one root so the shadow map
-        # bounds stay tight around the cascade.
+        # Everything board-related hangs under one root.
         self.boards = Entity(name='boards')
 
         self.squares: dict[tuple, Entity] = {}
         for level in range(3):
-            # Smoky translucent glass slab with four thin glowing rim beams,
-            # echoing the glass-board look of the reference scene.
-            Entity(
-                parent=self.boards,
-                model='cube',
-                color=color.rgba32(*FRAME_RGB[level], 45),
-                scale=(8.3, 0.8, 8.3),
-                position=(level * BOARD_DX, level * LEVEL_GAP - 0.6, level * BOARD_DZ),
-                shader=unlit_shader,
-            )
-            edge = color.rgb32(*FRAME_EDGE_RGB[level])
-            for sx in (-1, 1):
-                Entity(  # beams along the file edges
-                    parent=self.boards,
-                    model='cube',
-                    color=edge,
-                    scale=(8.44, 0.06, 0.08),
-                    position=(
-                        level * BOARD_DX,
-                        level * LEVEL_GAP - 0.23,
-                        level * BOARD_DZ + sx * 4.11,
-                    ),
-                    shader=unlit_shader,
-                )
-                Entity(  # beams along the rank edges
-                    parent=self.boards,
-                    model='cube',
-                    color=edge,
-                    scale=(0.08, 0.06, 8.44),
-                    position=(
-                        level * BOARD_DX + sx * 4.11,
-                        level * LEVEL_GAP - 0.23,
-                        level * BOARD_DZ,
-                    ),
-                    shader=unlit_shader,
-                )
-            # Glass columns rising from the board below into this one.
-            if level:
-                for sx in (-1, 1):
-                    cx = level * BOARD_DX + sx * 4.15
-                    cz = level * BOARD_DZ - 4.15
-                    for scale, col in (
-                        ((0.34, LEVEL_GAP - 0.3, 0.34), color.rgba32(*FRAME_RGB[level], 60)),
-                        ((0.12, LEVEL_GAP - 0.3, 0.12), color.rgba32(*FRAME_EDGE_RGB[level], 215)),
-                    ):
-                        Entity(
-                            parent=self.boards,
-                            model='cube',
-                            color=col,
-                            scale=scale,
-                            position=(cx, level * LEVEL_GAP - LEVEL_GAP / 2 - 0.6, cz),
-                            shader=unlit_shader,
-                        )
+            self._build_board_frame(level)
             for rank in range(8):
                 for file in range(8):
                     pos = (level, rank, file)
@@ -301,48 +388,150 @@ class Chess3D:
                         collider='box',
                         position=self._square_world(pos),
                         texture=_asset('squares', f'{name}_{variant}.png'),
-                        shader=lit_with_shadows_shader,
+                        shader=studio_shader,
                     )
+                    square.set_shader_input('gloss', 140.0)
+                    square.set_shader_input('spec_amount', 0.55)
+                    square.set_shader_input('reflectivity', 0.55 if name == 'dark' else 0.28)
+                    square.set_shader_input('rim_amount', 0.0)
+                    square.set_shader_input('exposure', 1.45 if name == 'light' else 1.25)
                     square.square = pos
                     square.base_color = color.white
                     self.squares[pos] = square
 
-        # Pooled move/capture markers: flat luminous rings slightly above
-        # the squares (no colliders: clicks pass through, no shadow casting).
+        # Pooled move/capture markers: luminous neon tiles slightly above
+        # the squares (no colliders: clicks pass through).
         self.markers = [
+            _glow(
+                Entity(
+                    parent=self.boards,
+                    model='plane',
+                    enabled=False,
+                    scale=(0.98, 1, 0.98),
+                    color=MOVE_MARKER,
+                    texture=_asset('marker_glow.png'),
+                ),
+                order=30,
+            )
+            for _ in range(96)
+        ]
+        self.select_marker = _glow(
             Entity(
                 parent=self.boards,
                 model='plane',
                 enabled=False,
-                scale=(0.98, 1, 0.98),
-                color=MOVE_MARKER,
-                texture=_asset('marker_ring.png'),
-                shader=unlit_shader,
-            )
-            for _ in range(96)
-        ]
-        for marker in self.markers:
-            marker.hide(0b0001)
-        self.select_marker = Entity(
-            parent=self.boards,
-            model='plane',
-            enabled=False,
-            scale=(1.04, 1, 1.04),
-            color=SELECT_HALO,
-            texture=_asset('marker_ring.png'),
-            shader=unlit_shader,
+                scale=(1.04, 1, 1.04),
+                color=SELECT_HALO,
+                texture=_asset('marker_glow.png'),
+            ),
+            order=31,
         )
-        self.select_marker.hide(0b0001)
-        self.select_core = Entity(
-            parent=self.boards,
-            model='plane',
-            enabled=False,
-            scale=(0.44, 1, 0.44),
-            color=SELECT_CORE,
-            shader=unlit_shader,
+        self.select_core = _glow(
+            Entity(
+                parent=self.boards,
+                model='plane',
+                enabled=False,
+                scale=(1.7, 1, 1.7),
+                color=SELECT_CORE,
+                texture=_asset('glow.png'),
+            ),
+            order=29,
         )
-        self.select_core.hide(0b0001)
         self.guide_columns: list[Entity] = []
+
+    def _build_board_frame(self, level: int) -> None:
+        """Glass slab, neon rim beams, pillars and the light pool on the floor."""
+        base_y = level * LEVEL_GAP
+        cx, cz = level * BOARD_DX, level * BOARD_DZ
+        rgb, edge_rgb = FRAME_RGB[level], FRAME_EDGE_RGB[level]
+        half = SLAB / 2
+
+        slab = Entity(
+            parent=self.boards,
+            model='cube',
+            color=color.rgba32(*rgb, 38),
+            scale=(SLAB, 0.8, SLAB),
+            position=(cx, base_y - 0.6, cz),
+            shader=glass_shader,
+        )
+        slab.set_shader_input('edge_color', Vec3(*(c / 255 for c in edge_rgb)))
+        slab.set_shader_input('edge_power', 2.0)
+
+        # Pool of coloured light on the floor, directly beneath the board.
+        _glow(
+            Entity(
+                parent=self.boards,
+                model='plane',
+                texture=_asset('glow.png'),
+                color=color.rgba32(*rgb, 120),
+                scale=(15, 1, 15),
+                position=(cx, FLOOR_Y + 0.02, cz),
+            ),
+            order=2,
+            depth_test=True,
+        )
+
+        for y_off, thickness, alpha, halo in (
+            (-0.2, 0.07, 255, 0.55),  # top rim: bright
+            (-1.0, 0.05, 150, 0.30),  # underside rim: softer
+        ):
+            for sx in (-1, 1):
+                for scale, pos in (
+                    ((SLAB + 0.1, thickness, 0.09), (cx, cz + sx * half)),
+                    ((0.09, thickness, SLAB + 0.1), (cx + sx * half, cz)),
+                ):
+                    if scale[0] > scale[2]:
+                        position = Vec3(cx, base_y + y_off, pos[1])
+                    else:
+                        position = Vec3(pos[0], base_y + y_off, cz)
+                    beam = Entity(
+                        parent=self.boards,
+                        model='cube',
+                        color=color.rgba32(*edge_rgb, alpha),
+                        scale=scale,
+                        position=position,
+                        shader=unlit_shader,
+                    )
+                    beam.set_depth_write(True)
+                    # Additive bloom sleeve around the beam.
+                    _glow(
+                        Entity(
+                            parent=self.boards,
+                            model='cube',
+                            color=color.rgba32(*rgb, int(255 * halo * 0.45)),
+                            scale=(
+                                scale[0] + (0.0 if scale[0] > scale[2] else 0.34),
+                                thickness + 0.34,
+                                scale[2] + (0.34 if scale[0] > scale[2] else 0.0),
+                            ),
+                            position=position,
+                            texture=_asset('glow_square.png'),
+                        ),
+                        order=3,
+                    )
+        # Corner pillars joining this board to the one below it.
+        if level:
+            for sx in (-1, 1):
+                px = cx + sx * half
+                pz = cz - half
+                height = LEVEL_GAP - 0.2
+                pillar_y = base_y - LEVEL_GAP / 2 - 0.6
+                Entity(
+                    parent=self.boards,
+                    model='cube',
+                    color=color.rgba32(*rgb, 40),
+                    scale=(0.30, height, 0.30),
+                    position=(px, pillar_y, pz),
+                    shader=glass_shader,
+                ).set_shader_input('edge_color', Vec3(*(c / 255 for c in edge_rgb)))
+                Entity(
+                    parent=self.boards,
+                    model='cube',
+                    color=color.rgba32(*edge_rgb, 235),
+                    scale=(0.08, height, 0.08),
+                    position=(px, pillar_y, pz),
+                    shader=unlit_shader,
+                )
 
     def _make_piece_entity(self, piece: Piece) -> Entity:
         # Knights and cannons turn three-quarter to the camera so their
@@ -354,6 +543,7 @@ class Chess3D:
             rotation_y=profile_yaw + (0 if piece.color is Color.WHITE else 180),
             enabled=not piece.captured,
         )
+        root.scale = PIECE_SCALE
         root.piece = piece
         root.mesh_type = piece.type
         root.collider = BoxCollider(root, center=Vec3(0, 1.0, 0), size=Vec3(0.85, 2.3, 0.85))
@@ -362,21 +552,25 @@ class Chess3D:
         return root
 
     def _decorate_piece(self, root: Entity) -> None:
-        """Real key/fill/rim lighting for the piece parts, but never in the
-        shadow map: that removes self-shadow acne from the lathe bases while
-        a soft blob under the piece reads as the contact shadow."""
-        for child in root.children:
-            child.shader = lit_with_shadows_shader
-            child.hide(0b0001)  # invisible to the sun's shadow camera only
-        Entity(
+        """Glossy ivory / ebony material, plus a soft contact shadow stretched
+        away from the key light (a cheap, driver-proof stand-in for shadow maps)."""
+        apply_piece_material(root, root.piece.color is Color.WHITE)
+        height = PIECE_HEIGHT[root.piece.type]
+        shadow = Entity(
             parent=root,
             model='plane',
-            scale=(0.52, 1, 0.52),
-            position=(0, -0.02, 0),
-            texture=_asset('blob_shadow.png'),
-            color=color.white,
+            texture=_asset('shadow_soft.png'),
+            color=color.rgba32(0, 0, 8, 130),
             shader=unlit_shader,
-        ).hide(0b0001)
+        )
+        shadow.is_shadow = True
+        dx, dz = SHADOW_DIR
+        shadow.world_rotation_y = degrees(atan2(dx, dz))
+        shadow.scale = (0.78 + height * 0.10, 1, 0.80 + height * 0.80)
+        shadow.world_position = root.world_position + Vec3(dx, 0.012 - 0.025, dz) * (
+            0.12 + height * 0.30
+        )
+        _soft(shadow, order=10)
 
     def _rebuild_piece_entities(self) -> None:
         for entity in self.piece_entities.values():
@@ -384,35 +578,31 @@ class Chess3D:
         self.piece_entities = {
             id(piece): self._make_piece_entity(piece) for piece in self.game.pieces
         }
-        self.sun.update_bounds(self.boards)
 
     # -------------------------------------------------------------------- UI
 
     def _panel(self, position, scale, alpha=215, border=None) -> Entity:
-        """Translucent navy panel edged with thin border beams.
+        """Rounded glass panel with a glowing edge.
 
-        Returns an UNSCALED root at ``position``; parent content to the
-        root so children are laid out in UI units instead of being
-        squashed by the panel scale, and toggling ``root.enabled`` hides
-        the borders along with everything else.
+        Returns an UNSCALED root at ``position``; parent content to the root
+        so children are laid out in UI units, and toggling ``root.enabled``
+        hides everything together.
         """
         root = Entity(parent=camera.ui, position=position)
         w, h = scale
-        t = 0.004
-        for sx, sy, sw, sh in (
-            (0, h / 2 + t / 2, w + 2 * t, t),
-            (0, -h / 2 - t / 2, w + 2 * t, t),
-            (w / 2 + t / 2, 0, t, h),
-            (-w / 2 - t / 2, 0, t, h),
-        ):
-            Entity(
-                parent=root,
-                model='quad',
-                color=border or PANEL_EDGE,
-                scale=(sw, sh),
-                position=(sx, sy),
-            )
-        Entity(parent=root, model='quad', color=color.rgba32(8, 16, 34, alpha), scale=scale)
+        rgb = border if border is not None else (70, 130, 255)
+        rgb = tuple(
+            int(round(rgb[i] * 255)) if max(rgb[0], rgb[1], rgb[2]) <= 1.0 else int(rgb[i])
+            for i in range(3)
+        )
+        tex, margin = _panel_texture(w, h, rgb, alpha)
+        Entity(
+            parent=root,
+            model='quad',
+            texture=tex,
+            scale=(w + 2 * margin, h + 2 * margin),
+            z=0.01,
+        )
         return root
 
     def _build_ui(self) -> None:
@@ -473,6 +663,7 @@ class Chess3D:
         self.promo_panel.enabled = False
 
         self._build_help()
+        self._build_settings()
 
     def _build_logo(self, left: Vec2) -> None:
         """Tiny three-level cascade mark beside the title."""
@@ -547,10 +738,10 @@ class Chess3D:
                     )
                     dots[(rank, file)] = Entity(
                         parent=panel,
-                        model='circle',
+                        model='quad',
                         enabled=False,
-                        scale=(0.013, 0.013),
-                        position=(gx, gy, -0.01),
+                        scale=(0.0175, 0.022),
+                        position=(gx, gy + 0.001, -0.01),
                     )
             for rank in range(8):  # rank numbers down the left edge
                 Text(
@@ -618,7 +809,7 @@ class Chess3D:
             parent=card,
             model='quad',
             enabled=False,
-            color=PANEL_EDGE,
+            color=color.rgba32(10, 20, 44, 255),
             scale=(0.152, 0.197),
             position=(0, 0.015, 0.005),
         )
@@ -651,13 +842,13 @@ class Chess3D:
 
     def _build_legend(self, right: Vec2) -> None:
         x_center = right.x - 0.03 - 0.15
-        legend = self._panel(Vec2(x_center, 0.005), (0.30, 0.22))
+        legend = self._panel(Vec2(x_center, -0.005), (0.30, 0.24))
         Text(
             parent=legend,
             text='Legend',
             origin=(-0.5, 0.5),
             scale=0.9,
-            position=(-0.135, 0.085),
+            position=(-0.135, 0.098),
             color=TEXT_DIM,
         )
         entries = (
@@ -667,7 +858,7 @@ class Chess3D:
             (CAPTURE_MARKER, 'Capture'),
         )
         for i, (swatch, label) in enumerate(entries):
-            y = 0.035 - i * 0.042
+            y = 0.05 - i * 0.043
             Entity(
                 parent=legend,
                 model='quad',
@@ -686,51 +877,111 @@ class Chess3D:
                 color=TEXT_MAIN,
             )
 
-    def _build_bottom_bars(self, left: Vec2, right: Vec2) -> None:
-        bar_color = color.rgba32(24, 40, 80, 255)
-
-        left_bar = self._panel(Vec2(left.x + 0.03 + 0.676 / 2, -0.449), (0.676, 0.052))
-        new_game = Button(
-            parent=left_bar,
-            text='New Game',
-            color=bar_color,
-            scale=(0.30, 0.045),
-            position=(-0.17, 0),
+    def _bar_button(self, parent, label, icon, x, width, on_click) -> Button:
+        button = Button(
+            parent=parent,
+            text='',
+            color=color.rgba32(0, 0, 0, 0),
+            highlight_color=color.rgba32(70, 120, 255, 70),
+            pressed_color=color.rgba32(70, 120, 255, 120),
+            scale=(width, 0.044),
+            position=(x, 0),
         )
-        new_game.text_entity.color = TEXT_MAIN
-        new_game.on_click = self._on_new_game
-        undo = Button(
-            parent=left_bar,
-            text='Undo',
-            color=bar_color,
-            scale=(0.22, 0.045),
-            position=(0.17, 0),
-        )
-        undo.text_entity.color = TEXT_MAIN
-        undo.on_click = self._on_undo
         Entity(
-            parent=left_bar, model='quad', color=PANEL_EDGE, scale=(0.004, 0.03), position=(0, 0)
+            parent=parent,
+            model='quad',
+            texture=_icon_texture(icon),
+            scale=(0.032, 0.032),
+            position=(x - width / 2 + 0.034, 0, -0.01),
         )
+        Text(
+            parent=parent,
+            text=label,
+            origin=(-0.5, 0),
+            position=(x - width / 2 + 0.062, 0, -0.01),
+            scale=1.05,
+            color=TEXT_MAIN,
+        )
+        button.on_click = on_click
+        return button
 
-        right_bar = self._panel(Vec2(right.x - 0.03 - 0.492 / 2, -0.449), (0.492, 0.052))
-        help_button = Button(
-            parent=right_bar,
-            text='Help',
-            color=bar_color,
-            scale=(0.20, 0.045),
-            position=(-0.12, 0),
+    def _build_bottom_bars(self, left: Vec2, right: Vec2) -> None:
+        def divider(parent, x):
+            Entity(
+                parent=parent, model='quad', color=PANEL_EDGE, scale=(0.002, 0.03), position=(x, 0)
+            )
+
+        left_bar = self._panel(Vec2(left.x + 0.03 + 0.676 / 2, -0.449), (0.676, 0.056))
+        self._bar_button(left_bar, 'New Game', 'refresh', -0.225, 0.215, self._on_new_game)
+        divider(left_bar, -0.112)
+        self._bar_button(left_bar, 'Undo', 'undo', -0.015, 0.18, self._on_undo)
+        divider(left_bar, 0.078)
+        self._bar_button(left_bar, 'Settings', 'gear', 0.2, 0.22, self._toggle_settings)
+
+        right_bar = self._panel(Vec2(right.x - 0.03 - 0.492 / 2, -0.449), (0.492, 0.056))
+        self._bar_button(right_bar, 'Help', 'help', -0.12, 0.2, self._toggle_help)
+        divider(right_bar, 0.0)
+        self._bar_button(right_bar, 'Quit', 'quit', 0.12, 0.2, application.quit)
+
+    def _build_settings(self) -> None:
+        self.settings = {'animations': True, 'guides': True, 'glow': True}
+        self.settings_panel = self._panel(Vec2(0, 0.02), (0.56, 0.34), alpha=244)
+        Text(
+            parent=self.settings_panel,
+            text='Settings',
+            origin=(0, 0.5),
+            position=(0, 0.14),
+            scale=1.3,
+            color=TEXT_MAIN,
         )
-        help_button.text_entity.color = TEXT_MAIN
-        help_button.on_click = self._toggle_help
-        quit_button = Button(
-            parent=right_bar,
-            text='Quit',
-            color=bar_color,
-            scale=(0.20, 0.045),
-            position=(0.12, 0),
+        rows = (
+            ('animations', 'Animate moves'),
+            ('guides', 'Cross-board light beams'),
+            ('glow', 'Pulsing highlights'),
         )
-        quit_button.text_entity.color = TEXT_MAIN
-        quit_button.on_click = application.quit
+        self.settings_buttons = {}
+        for i, (key, label) in enumerate(rows):
+            y = 0.065 - i * 0.07
+            Text(
+                parent=self.settings_panel,
+                text=label,
+                origin=(-0.5, 0),
+                position=(-0.24, y),
+                scale=1.0,
+                color=TEXT_MAIN,
+            )
+            button = Button(
+                parent=self.settings_panel,
+                text='On',
+                scale=(0.12, 0.045),
+                position=(0.17, y),
+                color=color.rgba32(30, 90, 200, 255),
+            )
+            button.on_click = partial(self._toggle_setting, key)
+            self.settings_buttons[key] = button
+        close = Button(
+            parent=self.settings_panel,
+            text='Close',
+            color=color.rgba32(24, 40, 80, 255),
+            scale=(0.2, 0.045),
+            position=(0, -0.135),
+        )
+        close.on_click = self._toggle_settings
+        self.settings_panel.enabled = False
+
+    def _toggle_settings(self) -> None:
+        self.settings_panel.enabled = not self.settings_panel.enabled
+
+    def _toggle_setting(self, key: str) -> None:
+        self.settings[key] = not self.settings[key]
+        button = self.settings_buttons[key]
+        button.text = 'On' if self.settings[key] else 'Off'
+        button.color = (
+            color.rgba32(30, 90, 200, 255) if self.settings[key] else color.rgba32(60, 66, 84, 255)
+        )
+        if key == 'guides' and self.selected is not None:
+            piece = self.selected
+            self._select(piece)
 
     def _build_help(self) -> None:
         self.help_panel = self._panel(Vec2(0, 0), (0.9, 0.46), alpha=240)
@@ -777,11 +1028,20 @@ class Chess3D:
         elif key == 'h':
             self._toggle_help()
         elif key == 'escape':
-            application.quit()
+            if self.settings_panel.enabled:
+                self._toggle_settings()
+            elif self.help_panel.enabled:
+                self._toggle_help()
+            else:
+                application.quit()
 
     def _handle_click(self, hovered) -> None:
-        if self.pending_promotion is not None:
-            return  # the promotion picker is modal
+        if (
+            self.pending_promotion is not None
+            or self.help_panel.enabled
+            or self.settings_panel.enabled
+        ):
+            return  # promotion picker, help and settings are modal
         if hovered is None:
             self._clear_selection()
             return
@@ -818,22 +1078,30 @@ class Chess3D:
             # around the foot of the piece being taken.
             marker.scale = (1.3, 1, 1.3) if marker_color is CAPTURE_MARKER else (0.98, 1, 0.98)
             marker.enabled = True
-            if target[0] != piece.pos[0]:
+            if target[0] != piece.pos[0] and self.settings['guides']:
                 # A translucent vertical guide beam links a cross-board
                 # destination to the selected piece's level.
-                column = Entity(
-                    parent=self.boards,
-                    model='cube',
-                    color=GUIDE_BEAM,
-                    scale=(0.14, abs(target[0] - piece.pos[0]) * LEVEL_GAP, 0.14),
-                    position=(
-                        marker.position.x,
-                        (target[0] + piece.pos[0]) * LEVEL_GAP / 2,
-                        marker.position.z,
+                beam_color = marker_color if marker_color is not CAPTURE_MARKER else LEVEL_MARKER
+                column = _glow(
+                    Entity(
+                        parent=self.boards,
+                        model='cube',
+                        color=color.rgba32(
+                            int(beam_color[0] * 255),
+                            int(beam_color[1] * 255),
+                            int(beam_color[2] * 255),
+                            150,
+                        ),
+                        texture=_asset('glow_square.png'),
+                        scale=(0.26, abs(target[0] - piece.pos[0]) * LEVEL_GAP, 0.26),
+                        position=(
+                            marker.position.x,
+                            (target[0] + piece.pos[0]) * LEVEL_GAP / 2,
+                            marker.position.z,
+                        ),
                     ),
-                    shader=unlit_shader,
+                    order=25,
                 )
-                column.hide(0b0001)
                 self.guide_columns.append(column)
         self._update_piece_card()
         self._update_minimaps()
@@ -870,6 +1138,10 @@ class Chess3D:
         self._sync()
 
     def _clear_selection(self) -> None:
+        if self.selected is not None:
+            entity = self.piece_entities.get(id(self.selected))
+            if entity is not None:
+                entity.y = self._piece_world(self.selected.pos).y
         self.selected = None
         self.selected_moves = {}
         self.select_marker.enabled = False
@@ -900,9 +1172,21 @@ class Chess3D:
 
     def _sync(self) -> None:
         """Mirror engine state into the scene after any change."""
+        self._clear_selection()
         for piece, entity in self._piece_entity_pairs():
+            target = self._piece_world(piece.pos)
+            was_enabled = entity.enabled
             entity.enabled = not piece.captured
-            entity.position = self._piece_world(piece.pos)
+            entity.scale = PIECE_SCALE
+            if (
+                self.settings['animations']
+                and was_enabled
+                and entity.enabled
+                and (entity.position - target).length() > 0.01
+            ):
+                entity.animate_position(target, duration=0.32, curve=curve.in_out_cubic)
+            else:
+                entity.position = target
             if entity.mesh_type is not piece.type:  # promotion changed the piece
                 for child in list(entity.children):
                     destroy(child)
@@ -969,11 +1253,9 @@ class Chess3D:
                 dot = dots[(rank, file)]
                 dot.enabled = piece is not None
                 if piece is not None:
-                    dot.color = (
-                        color.rgb32(240, 225, 190)
-                        if piece.color is Color.WHITE
-                        else color.rgb32(24, 28, 36)
-                    )
+                    side = 'white' if piece.color is Color.WHITE else 'black'
+                    dot.texture = _asset('previews', f'{piece.type.value}_{side}.png')
+                    dot.color = color.white
             if self.selected is not None and self.selected.pos[0] == level:
                 gx = -0.08 + self.selected.pos[2] * 0.02 + 0.02 / 2
                 gy = 0.0625 - (7 - self.selected.pos[1]) * 0.02 - 0.02 / 2
@@ -996,12 +1278,17 @@ class Chess3D:
     # ----------------------------------------------------------------- update
 
     def update(self) -> None:
+        if self.selected is not None:
+            entity = self.piece_entities.get(id(self.selected))
+            if entity is not None:
+                base = self._piece_world(self.selected.pos).y
+                entity.y = base + 0.07 + 0.05 * sin(self._pulse * 0.8)
         # Breathe the movement highlights so they read as guiding glows.
         self._pulse += time.dt * 3.0
-        pulse = 0.94 + 0.06 * sin(self._pulse)
+        pulse = 0.94 + 0.06 * sin(self._pulse) if self.settings['glow'] else 1.0
         self.select_marker.scale = (1.04 * pulse, 1, 1.04 * pulse)
-        self.select_core.scale = (0.44 * pulse, 1, 0.44 * pulse)
-        alpha_pulse = 0.9 + 0.1 * sin(self._pulse)
+        self.select_core.scale = (1.7 * pulse, 1, 1.7 * pulse)
+        alpha_pulse = 0.9 + 0.1 * sin(self._pulse) if self.settings['glow'] else 1.0
         for marker in self.markers:
             if marker.enabled:
                 base = marker.base_color
@@ -1030,6 +1317,7 @@ class Chess3D:
         )
         camera.position = CAM_CENTER + offset
         camera.look_at(CAM_CENTER)
+        set_camera_position(camera.position)
 
     # ------------------------------------------------------------------ misc
 
