@@ -137,11 +137,11 @@ def place(parts, total):
 
 def finish(x, max_dur, fade_in=0.004, fade_out=0.04, drive=2.0):
     x = x[: int(max_dur * SR)].astype(float)
-    x = x - x.mean()
     fi, fo = int(fade_in * SR), int(fade_out * SR)
+    x = np.tanh(drive * x / np.abs(x).max())  # gentle soft limit tames the strike transient
+    x = x - x.mean()  # remove DC left by the limiter
     x[:fi] *= np.linspace(0, 1, fi)
     x[-fo:] *= np.linspace(1, 0, fo)
-    x = np.tanh(drive * x / np.abs(x).max())  # gentle soft limit tames the strike transient
     x *= PEAK / np.abs(x).max()
     return x
 
