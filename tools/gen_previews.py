@@ -1,12 +1,13 @@
-"""Render the HUD piece-card preview images into assets/previews/.
+"""Render the HUD piece-card / minimap icons into assets/previews/.
 
 Run headless (from the project root):
 
-    xvfb-run -a -s "-screen 0 512x512x24" poetry run python tools/gen_previews.py
+    xvfb-run -a -s "-screen 0 800x800x24" poetry run python tools/gen_previews.py
 
-Each of the 11 piece types is rendered once per colour on the card
-background colour, framed, cropped and saved as
-``assets/previews/<type>_<colour>.png`` (128x160).
+Each of the 11 piece types is rendered per colour with the in-game studio
+shader, once on black and once on white; the two frames give an exact alpha
+channel (difference matting), so the cards and minimaps get clean cut-outs.
+Output: ``assets/previews/<type>_<colour>.png`` (192x240, RGBA).
 """
 
 from __future__ import annotations
@@ -17,86 +18,65 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 
-from ursina import (  # noqa: E402
-    AmbientLight,
-    Entity,
-    Ursina,
-    Vec3,
-    application,
-    color,
-    destroy,
-    invoke,
-    window,
-)
-from ursina.lights import DirectionalLight  # noqa: E402
-from ursina.shaders.basic_lighting_shader import basic_lighting_shader  # noqa: E402
+from PIL import Image  # noqa: E402
+from ursina import Entity, Ursina, Vec3, application, camera, color, destroy, invoke, window  # noqa: E402
 
+from chess3d.app import PIECE_HEIGHT, apply_piece_material  # noqa: E402
 from chess3d.engine import Color, PieceType  # noqa: E402
 from chess3d.pieces3d import build_piece_mesh  # noqa: E402
+from chess3d.shaders import set_camera_position  # noqa: E402
 
-RAW = Path('/tmp/opencode/preview_raw')
+RAW = ROOT / 'build' / 'preview_raw'
+OUT = ROOT / 'assets' / 'previews'
 RAW.mkdir(parents=True, exist_ok=True)
+OUT.mkdir(parents=True, exist_ok=True)
 
-# Approximate piece heights, used to frame each preview.
-HEIGHTS = {
-    PieceType.PAWN: 0.95,
-    PieceType.ROOK: 1.30,
-    PieceType.KNIGHT: 1.15,
-    PieceType.BISHOP: 1.70,
-    PieceType.QUEEN: 2.05,
-    PieceType.KING: 2.30,
-    PieceType.PRINCE: 1.90,
-    PieceType.PRINCESS: 1.85,
-    PieceType.ABBEY: 1.75,
-    PieceType.CANNON: 1.15,
-    PieceType.GALLEY: 1.10,
-}
+JOBS = [(t, c) for t in PIECE_HEIGHT for c in (Color.WHITE, Color.BLACK)]
+SIZE = (480, 600)
+# Knight / cannon / galley read best side-on; the rest from a three-quarter view.
+YAW = {PieceType.KNIGHT: -90, PieceType.CANNON: -75, PieceType.GALLEY: -60}
 
-JOBS = [(t, c) for t in HEIGHTS for c in (Color.WHITE, Color.BLACK)]
 
-# Per-type camera distance multipliers, calibrated once by measuring each
-# piece's height-fill in the rendered frame (target fill ~0.8).
-DISTANCE_SCALE = {
-    PieceType.PAWN: 0.68,
-    PieceType.ROOK: 0.79,
-    PieceType.KNIGHT: 0.74,
-    PieceType.BISHOP: 0.82,
-    PieceType.QUEEN: 0.84,
-    PieceType.KING: 0.86,
-    PieceType.PRINCE: 0.82,
-    PieceType.PRINCESS: 0.83,
-    PieceType.ABBEY: 0.81,
-    PieceType.CANNON: 0.52,
-    PieceType.GALLEY: 0.94,
-}
+def matte(black: Path, white: Path, dest: Path) -> None:
+    b = Image.open(black).convert('RGB')
+    w = Image.open(white).convert('RGB')
+    bp, wp = b.load(), w.load()
+    out = Image.new('RGBA', b.size)
+    op = out.load()
+    for y in range(b.size[1]):
+        for x in range(b.size[0]):
+            r0, g0, b0 = bp[x, y]
+            r1, g1, b1 = wp[x, y]
+            alpha = 1.0 - ((r1 - r0) + (g1 - g0) + (b1 - b0)) / (3 * 255.0)
+            alpha = max(0.0, min(1.0, alpha))
+            if alpha < 0.01:
+                op[x, y] = (0, 0, 0, 0)
+            else:
+                op[x, y] = (
+                    min(255, int(r0 / alpha)),
+                    min(255, int(g0 / alpha)),
+                    min(255, int(b0 / alpha)),
+                    int(alpha * 255),
+                )
+    box = out.getchannel('A').point(lambda a: 255 if a > 10 else 0).getbbox()
+    out = out.crop(box)
+    # Pad to a 4:5 card, centred on the horizontal middle, base-aligned.
+    w_, h_ = out.size
+    pad = int(max(w_ * 1.25, h_ * 0.8) * 0.06)
+    card_w = max(w_, int(h_ * 0.8)) + 2 * pad
+    card_h = int(card_w * 1.25)
+    card = Image.new('RGBA', (card_w, card_h), (0, 0, 0, 0))
+    card.paste(out, ((card_w - w_) // 2, card_h - h_ - pad), out)
+    card.resize((192, 240), Image.LANCZOS).save(dest)
 
 
 def main() -> None:
-    app = Ursina(
-        title='preview gen',
-        borderless=False,
-        fullscreen=False,
-        development_mode=False,
-        vsync=True,
-    )
-    window.size = (384, 480)
-    window.color = color.rgb32(8, 16, 34)
-
-    sun = DirectionalLight(shadows=False)
-    sun.position = Vec3(4, 8, -6)
-    sun.look_at(Vec3(0, 1, 0))
-    sun.color = color.rgb32(240, 230, 210)
-    fill = DirectionalLight(shadows=False)
-    fill.position = Vec3(-6, 3, -4)
-    fill.look_at(Vec3(0, 1, 0))
-    fill.color = color.rgb32(95, 130, 195)
-    AmbientLight(color=color.rgb32(85, 95, 120))
-
-    state = {'index': 0, 'piece': None}
+    app = Ursina(title='preview gen', borderless=False, fullscreen=False, development_mode=False)
+    application.asset_folder = ROOT
+    window.size = SIZE
+    state = {'index': 0, 'phase': 0, 'piece': None}
 
     def setup_job() -> None:
-        from ursina import camera
-
         index = state['index']
         if index >= len(JOBS):
             application.quit()
@@ -104,32 +84,45 @@ def main() -> None:
         if state['piece'] is not None:
             destroy(state['piece'])
         piece_type, piece_color = JOBS[index]
-        height = HEIGHTS[piece_type]
-        # Cannon reads best from a wider angle so the barrel's silhouette
-        # shows against the lit carriage.
-        root = Entity(rotation_y=-60 if piece_type is PieceType.CANNON else -30)
+        height = PIECE_HEIGHT[piece_type]
+        root = Entity(
+            rotation_y=YAW.get(piece_type, -30) + (0 if piece_color is Color.WHITE else 0)
+        )
         build_piece_mesh(root, piece_type, piece_color)
-        for child in root.children:
-            child.shader = basic_lighting_shader
+        apply_piece_material(root, piece_color is Color.WHITE)
         state['piece'] = root
-        zoom = DISTANCE_SCALE[piece_type]
-        camera.position = Vec3(1.3 * zoom, height * 0.65 * zoom, -1.5 * height * zoom)
+        camera.fov = 22
+        dist = max(height, 1.3) * 3.6
+        camera.position = Vec3(dist * 0.28, height * 0.62 + dist * 0.12, -dist)
         camera.look_at(Vec3(0, height * 0.48, 0))
-        camera.fov = 40
-        # Give the renderer a few frames before capturing this piece.
-        invoke(shoot_job, delay=0.3)
+        set_camera_position(camera.position)
+        state['phase'] = 0
+        shoot()
 
-    def shoot_job() -> None:
+    def shoot() -> None:
         from panda3d.core import Filename
 
-        index = state['index']
-        base = application.base
-        if base is not None and base.win is not None:
-            base.win.saveScreenshot(Filename(str(RAW / f'{index:02d}.png')))
-        state['index'] = index + 1
-        setup_job()
+        index, phase = state['index'], state['phase']
+        window.color = color.black if phase == 0 else color.white
+        if phase == 2:
+            state['index'] += 1
+            piece_type, piece_color = JOBS[index]
+            name = f'{piece_type.value}_{"white" if piece_color is Color.WHITE else "black"}'
+            matte(RAW / f'{name}_b.png', RAW / f'{name}_w.png', OUT / f'{name}.png')
+            setup_job()
+            return
+        piece_type, piece_color = JOBS[index]
+        name = f'{piece_type.value}_{"white" if piece_color is Color.WHITE else "black"}'
+        suffix = 'b' if phase == 0 else 'w'
 
-    invoke(setup_job, delay=0.3)
+        def grab() -> None:
+            application.base.win.saveScreenshot(Filename(str(RAW / f'{name}_{suffix}.png')))
+            state['phase'] += 1
+            shoot()
+
+        invoke(grab, delay=0.25)
+
+    invoke(setup_job, delay=0.4)
     app.run()
 
 
