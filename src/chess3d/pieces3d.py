@@ -20,10 +20,10 @@ from ursina import Entity, Mesh, Vec3, color
 
 from chess3d.engine import Color, PieceType
 
-WHITE_BODY = color.rgb32(244, 216, 162)  # warm golden ivory
-WHITE_DARK = color.rgb32(196, 158, 106)
-BLACK_BODY = color.rgb32(36, 37, 44)  # glossy ebony, kept readable
-BLACK_DARK = color.rgb32(18, 20, 27)
+WHITE_BODY = color.rgb32(246, 226, 178)  # pale bone-gold ivory
+WHITE_DARK = color.rgb32(206, 166, 98)  # brass-gold trim
+BLACK_BODY = color.rgb32(44, 24, 40)  # aubergine-black lacquer, kept readable
+BLACK_DARK = color.rgb32(22, 10, 22)
 
 SEGMENTS = 32
 

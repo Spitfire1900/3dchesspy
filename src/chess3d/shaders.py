@@ -1,17 +1,19 @@
-"""Custom GLSL shaders for the glossy-studio look.
+"""Custom GLSL shaders for the Promenade / Deep Space 9 look.
 
 Ursina's stock ``lit_with_shadows_shader`` keeps a ``sampler2DShadow`` inside
 a uniform struct, which some GL drivers (notably Mesa's software rasteriser)
 refuse to compile.  These shaders carry their own light rig as constants, so
 they work everywhere, need no shadow map and look identical on every driver:
 
-* ``studio_shader``  - hemispheric ambient, warm key light, cool fill, a
-  Blinn-Phong highlight, a fake environment reflection (gradient sky that
-  rolls off with fresnel) and a cool rim light.  Gloss / reflectivity are
-  per-entity shader inputs (marble squares, ivory, ebony ...).
-* ``glass_shader``   - translucent slab whose opacity and tint rise towards
-  grazing angles (fresnel), like thick coloured glass.
-* ``glow_shader``    - unlit, additively blended, for neon rims and halos.
+* ``studio_shader``  - hemispheric burgundy ambient, warm lantern-amber key
+  light, a faint Celestial-Temple blue-white fill, a Blinn-Phong highlight, a
+  fake environment reflection (amber ceiling lanterns, terracotta floor
+  bounce, a wormhole-blue strip) and a warm brass rim light.  Gloss /
+  reflectivity / ``metal`` (tints highlights and reflections with the albedo,
+  for brass) are per-entity shader inputs.
+* ``glass_shader``   - translucent tinted panel whose opacity rises towards
+  grazing angles (fresnel).
+* ``glow_shader``    - unlit, additively blended, for inlay lines and halos.
 """
 
 from __future__ import annotations
@@ -21,8 +23,8 @@ from ursina.vec2 import Vec2
 from ursina.vec3 import Vec3
 
 # Light rig, in world space (unit vectors pointing TOWARDS the light).
-KEY_DIR = (-0.55, 0.78, -0.30)
-FILL_DIR = (0.80, 0.35, -0.45)
+KEY_DIR = (-0.55, 0.78, -0.30)  # warm lantern light
+FILL_DIR = (0.80, 0.35, -0.45)  # faint wormhole-blue spill
 
 _VERTEX = """
 #version 140
@@ -66,6 +68,7 @@ uniform float spec_amount;  // strength of the sun highlight
 uniform float reflectivity; // strength of the fake environment reflection
 uniform float rim_amount;   // cool rim light strength
 uniform float emission;     // self-illumination (0..1)
+uniform float metal;        // 0 = dielectric, 1 = brass-like tinted highlights
 uniform float exposure;     // brightness multiplier
 uniform vec3 key_dir;
 uniform vec3 fill_dir;
@@ -77,17 +80,17 @@ in vec4 vertex_color;
 out vec4 fragColor;
 
 vec3 environment(vec3 d) {
-    // Navy studio dome with a bright softbox overhead-left and a warm
-    // floor bounce: enough structure for glossy surfaces to read as polished.
+    // Promenade dome: burgundy haze, amber lantern pools overhead, a warm
+    // terracotta floor bounce and one cold wormhole-blue strip.
     float up = clamp(d.y * 0.5 + 0.5, 0.0, 1.0);
-    vec3 horizon = vec3(0.12, 0.15, 0.24);
-    vec3 zenith = vec3(0.38, 0.44, 0.58);
-    vec3 ground = vec3(0.03, 0.035, 0.06);
+    vec3 horizon = vec3(0.30, 0.13, 0.13);
+    vec3 zenith = vec3(0.46, 0.27, 0.26);
+    vec3 ground = vec3(0.16, 0.07, 0.05);
     vec3 env = mix(ground, horizon, smoothstep(0.0, 0.5, up));
     env = mix(env, zenith, smoothstep(0.5, 1.0, up));
     float box = pow(max(dot(d, normalize(vec3(-0.5, 0.8, -0.3))), 0.0), 18.0);
     float strip = pow(max(dot(d, normalize(vec3(0.7, 0.45, -0.5))), 0.0), 40.0);
-    return env + box * vec3(1.2, 1.05, 0.85) + strip * vec3(0.5, 0.75, 1.1);
+    return env + box * vec3(1.3, 0.95, 0.55) + strip * vec3(0.45, 0.65, 1.1);
 }
 
 void main() {
@@ -106,24 +109,25 @@ void main() {
     float wrap = clamp(dot(n, k) * 0.5 + 0.5, 0.0, 1.0);   // soft terminator
     float ndf = max(dot(n, f), 0.0);
 
-    vec3 hemi = mix(vec3(0.24, 0.20, 0.18), vec3(0.44, 0.45, 0.52), n.y * 0.5 + 0.5);
+    vec3 hemi = mix(vec3(0.27, 0.15, 0.13), vec3(0.52, 0.38, 0.36), n.y * 0.5 + 0.5);
     vec3 light = hemi
-        + vec3(1.0, 0.92, 0.78) * (ndl * 0.62 + wrap * wrap * 0.14)
-        + vec3(0.30, 0.42, 0.70) * ndf * 0.30;
+        + vec3(1.0, 0.84, 0.60) * (ndl * 0.62 + wrap * wrap * 0.14)
+        + vec3(0.55, 0.68, 1.0) * ndf * 0.20;
     vec3 col = albedo * light;
 
     // Sun highlight.
     vec3 h = normalize(k + v);
     float spec = pow(max(dot(n, h), 0.0), gloss) * spec_amount * step(0.0, dot(n, k));
-    col += vec3(1.0, 0.95, 0.85) * spec;
+    col += mix(vec3(1.0, 0.90, 0.72), albedo * 1.8, metal) * spec;
 
     // Fresnel-weighted reflection of the studio dome.
     float fres = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 3.0);
     vec3 refl = environment(reflect(-v, n));
-    col += refl * clamp(reflectivity * (0.25 + 0.75 * fres), 0.0, 1.0) * 0.6;
+    col += refl * mix(vec3(1.0), albedo * 1.6, metal)
+        * clamp(reflectivity * (0.25 + 0.75 * fres), 0.0, 1.0) * 0.6;
 
-    // Cool rim light keeps ebony silhouettes alive against dark boards.
-    col += vec3(0.35, 0.55, 1.0) * fres * rim_amount * 0.55;
+    // Warm brass rim light keeps dark pieces alive against burgundy squares.
+    col += vec3(1.0, 0.68, 0.32) * fres * rim_amount * 0.65;
 
     col = mix(col * exposure, albedo, emission);
     fragColor = vec4(col, albedo4.a);
@@ -137,6 +141,7 @@ void main() {
         'reflectivity': 0.25,
         'rim_amount': 0.45,
         'emission': 0.0,
+        'metal': 0.0,
         'exposure': 1.0,
         'key_dir': Vec3(*KEY_DIR),
         'fill_dir': Vec3(*FILL_DIR),
@@ -178,7 +183,7 @@ void main() {
     default_input={
         'texture_scale': Vec2(1, 1),
         'texture_offset': Vec2(0, 0),
-        'edge_color': Vec3(0.6, 0.8, 1.0),
+        'edge_color': Vec3(1.0, 0.78, 0.4),
         'edge_power': 2.2,
     },
 )
