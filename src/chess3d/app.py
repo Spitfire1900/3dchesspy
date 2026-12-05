@@ -59,8 +59,10 @@ CAM_CENTER = Vec3(0.83, 2.89, 8.16)
 CAM_YAW = 220.5
 CAM_PITCH = 24.0
 CAM_DIST = 57.5
-MIN_DIST = 22.0
-MAX_DIST = 95.0
+MIN_DIST = 30.0
+MAX_DIST = 85.0
+PITCH_MIN = 15.0
+PITCH_MAX = 70.0
 HORIZONTAL_FOV = 29.6  # minimum horizontal extent
 VERTICAL_FOV = 23.0  # minimum vertical extent (stack of 3 boards + margin)
 
@@ -1072,7 +1074,7 @@ class Chess3D:
             self._select(piece)
 
     def _build_help(self) -> None:
-        self.help_panel = self._panel(Vec2(0, 0), (0.9, 0.58), alpha=240)
+        self.help_panel = self._panel(Vec2(0, 0), (0.9, 0.58), alpha=252)
         lines = (
             ('3Dc Chess - Help', TEXT_MAIN, 1.3),
             ('Left-click one of your pieces, then a highlighted square.', TEXT_DIM, 0.85),
@@ -1567,19 +1569,19 @@ class Chess3D:
             elif self._rmb_dragging:
                 d = pos - self._rmb_down
                 self._rmb_down = pos
-                self.cam_yaw -= d.x * 220.0
-                self.cam_pitch = min(85.0, max(8.0, self.cam_pitch - d.y * 130.0))
+                self.cam_yaw += d.x * 220.0
+                self.cam_pitch = min(PITCH_MAX, max(PITCH_MIN, self.cam_pitch - d.y * 170.0))
                 self._apply_camera()
         if self._mmb_last is not None:
             d = pos - self._mmb_last
             self._mmb_last = pos
             if d.length() > 0:
                 yaw = radians(self.cam_yaw)
-                right = Vec3(cos(yaw), 0, -sin(yaw))
-                fwd = Vec3(-sin(yaw), 0, -cos(yaw))
-                scale = self.cam_dist * 0.55
+                right = Vec3(-cos(yaw), 0, sin(yaw))  # screen-right on the ground
+                fwd = Vec3(-sin(yaw), 0, -cos(yaw))  # screen-up on the ground
+                scale = self.cam_dist * 0.4
                 self.cam_target = self.cam_target - right * d.x * scale - fwd * d.y * scale
-                lim = 14.0
+                lim = 6.0 + 0.14 * self.cam_dist  # tighter when zoomed in
                 self.cam_target.x = min(CAM_CENTER.x + lim, max(CAM_CENTER.x - lim, self.cam_target.x))
                 self.cam_target.z = min(CAM_CENTER.z + lim, max(CAM_CENTER.z - lim, self.cam_target.z))
                 self._apply_camera()
