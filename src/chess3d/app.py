@@ -1833,7 +1833,7 @@ class Chess3D:
         if piece is None:
             self.card_title.text = ''
             self.card_title.color = TEXT_MAIN
-            self.card_side.text = 'to see what it does'
+            self.card_side.text = ''
             self.card_hint.text = ''
             self.card_preview.enabled = False
             self.card_preview_frame.enabled = False
