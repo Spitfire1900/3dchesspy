@@ -57,7 +57,7 @@ from chess3d.shaders import (
     set_camera_position,
     studio_shader,
 )
-from chess3d.sound import VOLUMES, SoundBank
+from chess3d.sound import AMBIENCE_VOLUMES, VOLUMES, Ambience, SoundBank
 
 # --------------------------------------------------------------- fixed camera
 # The reference look: a symmetric corner view through a moderate lens, so
@@ -408,10 +408,12 @@ class Chess3D:
         self._mmb_last: Vec2 | None = None
 
         self.sound = SoundBank()
+        self.ambience = Ambience()
         self._build_scene()
         self._build_ui()
         self._rebuild_piece_entities()
         self._apply_camera()
+        self.ambience.start()
 
         if os.environ.get('CHESS3D_PROBE'):  # dev aid: print window pixels of squares
             invoke(self._probe, delay=2.0)
@@ -1146,18 +1148,26 @@ class Chess3D:
         self._bar_button(right_bar, 'Quit', 'quit', 0.12, 0.2, application.quit)
 
     def _build_settings(self) -> None:
-        self.settings = {'sound': True, 'animations': True, 'guides': True, 'glow': True}
-        self.settings_panel = self._panel(Vec2(0, 0.02), (0.56, 0.4), alpha=244)
+        self.settings = {
+            'sound': True,
+            'music': True,
+            'animations': True,
+            'guides': True,
+            'glow': True,
+        }
+        self.settings_panel = self._panel(Vec2(0, 0.02), (0.56, 0.54), alpha=244)
         rows = (
             ('sound', 'Sound effects'),
             ('volume', 'Volume'),
+            ('music', 'Ambient music'),
+            ('music_volume', 'Ambient volume'),
             ('animations', 'Animate moves'),
             ('guides', 'Cross-board light beams'),
             ('glow', 'Pulsing highlights'),
         )
         self.settings_buttons = {}
         for i, (key, label) in enumerate(rows):
-            y = 0.13 - i * 0.07
+            y = 0.21 - i * 0.06
             Text(
                 parent=self.settings_panel,
                 text=label,
@@ -1176,6 +1186,9 @@ class Chess3D:
             if key == 'volume':
                 button.text = f'{round(self.sound.volume * 100)}%'
                 button.on_click = self._cycle_volume
+            elif key == 'music_volume':
+                button.text = f'{round(self.ambience.volume * 100)}%'
+                button.on_click = self._cycle_ambience_volume
             else:
                 button.on_click = partial(self._toggle_setting, key)
             self.settings_buttons[key] = button
@@ -1184,7 +1197,7 @@ class Chess3D:
             text='Close',
             color=BUTTON_FILL,
             scale=(0.2, 0.045),
-            position=(0, -0.165),
+            position=(0, -0.235),
         )
         close.text_entity.color = TEXT_MAIN
         close.on_click = self._toggle_settings
@@ -1199,10 +1212,19 @@ class Chess3D:
         self.settings_buttons['volume'].text = f'{round(self.sound.volume * 100)}%'
         self.sound.play('ui_click')
 
+    def _cycle_ambience_volume(self) -> None:
+        vols = AMBIENCE_VOLUMES
+        i = min(range(len(vols)), key=lambda k: abs(vols[k] - self.ambience.volume))
+        self.ambience.set_volume(vols[(i + 1) % len(vols)])
+        self.settings_buttons['music_volume'].text = f'{round(self.ambience.volume * 100)}%'
+        self.sound.play('ui_click')
+
     def _toggle_setting(self, key: str) -> None:
         self.settings[key] = not self.settings[key]
         if key == 'sound':
             self.sound.enabled = self.settings[key]
+        if key == 'music':
+            self.ambience.set_enabled(self.settings[key])
         self.sound.play('ui_click')
         button = self.settings_buttons[key]
         button.text = 'On' if self.settings[key] else 'Off'
