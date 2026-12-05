@@ -15,7 +15,7 @@ from __future__ import annotations
 import os
 import sys
 from functools import partial
-from math import atan2, cos, degrees, hypot, radians, sin
+from math import atan, atan2, cos, degrees, hypot, radians, sin, tan
 from pathlib import Path
 
 from panda3d.core import ColorBlendAttrib
@@ -59,7 +59,8 @@ CAM_CENTER = Vec3(0.83, 2.89, 8.16)
 CAM_YAW = 220.5
 CAM_PITCH = 24.0
 CAM_DIST = 57.5
-HORIZONTAL_FOV = 29.6
+HORIZONTAL_FOV = 29.6  # minimum horizontal extent
+VERTICAL_FOV = 23.0  # minimum vertical extent (stack of 3 boards + margin)
 
 WIDE_BODIES = {PieceType.KNIGHT, PieceType.CANNON, PieceType.GALLEY}
 PIECE_SCALE = 1.2  # pieces are drawn bold: nearly a full square wide
@@ -314,6 +315,14 @@ class Chess3D:
             vsync=True,
         )
         window.color = color.rgb32(16, 24, 40)
+        try:  # the HUD is laid out for roughly 16:10 and up; don't let it collapse
+            from panda3d.core import WindowProperties
+
+            props = WindowProperties()
+            props.set_min_size(960, 600)
+            application.base.win.request_properties(props)
+        except Exception:  # noqa: BLE001 - cosmetic only
+            pass
         # Textures resolve under application.asset_folder; point it at the
         # project root (or the PyInstaller bundle) instead of src/chess3d.
         application.asset_folder = Path(
@@ -347,12 +356,12 @@ class Chess3D:
         """Board coordinates (level, rank, file) to world position.
 
         The levels cascade diagonally: each board is shifted toward the
-        far corner (a-file side) and raised, slightly overlapping the one
+        far corner and raised, slightly overlapping the one
         below, like the reference layout.
         """
         level, rank, file = pos
         return Vec3(
-            3.5 - file + level * BOARD_DX,
+            file - 3.5 + level * BOARD_DX,
             level * LEVEL_GAP,
             rank - 3.5 + level * BOARD_DZ,
         )
@@ -692,6 +701,33 @@ class Chess3D:
 
         self._build_help()
         self._build_settings()
+        self._anchor_ui()
+
+    def _anchor_ui(self) -> None:
+        """Group edge-hugging HUD pieces under anchors so they can follow the
+        window edges when the aspect ratio changes."""
+        self._ui_ref_left = window.top_left.x
+        self._ui_ref_right = window.top_right.x
+        self._ui_left = Entity(parent=camera.ui)
+        self._ui_right = Entity(parent=camera.ui)
+        for child in list(camera.ui.children):
+            if child in (self._ui_left, self._ui_right) or not isinstance(child, Entity):
+                continue
+            if child.x < -0.2:
+                child.parent = self._ui_left
+            elif child.x > 0.2:
+                child.parent = self._ui_right
+        self._layout_aspect = None
+        self._relayout()
+
+    def _relayout(self) -> None:
+        aspect = window.aspect_ratio
+        if aspect == self._layout_aspect:
+            return
+        self._layout_aspect = aspect
+        self._ui_left.x = window.top_left.x - self._ui_ref_left
+        self._ui_right.x = window.top_right.x - self._ui_ref_right
+        self._apply_camera()
 
     def _build_logo(self, left: Vec2) -> None:
         """Tiny three-level cascade mark beside the title."""
@@ -1440,6 +1476,7 @@ class Chess3D:
     # ----------------------------------------------------------------- update
 
     def update(self) -> None:
+        self._relayout()
         if self.selected is not None:
             entity = self.piece_entities.get(id(self.selected))
             if entity is not None:
@@ -1466,7 +1503,12 @@ class Chess3D:
     def _apply_camera(self) -> None:
         """Place the fixed camera.  There is no orbiting or zooming: the
         framing always matches the reference viewport."""
-        camera.fov = HORIZONTAL_FOV
+        # Keep the whole three-board stack in view at any window shape: the
+        # lens is at least HORIZONTAL_FOV wide and at least VERTICAL_FOV tall.
+        aspect = window.aspect_ratio
+        t_h = tan(radians(HORIZONTAL_FOV) / 2)
+        t_v = tan(radians(VERTICAL_FOV) / 2)
+        camera.fov = degrees(2 * atan(max(t_h, t_v * aspect)))
         yaw = radians(CAM_YAW)
         pitch = radians(CAM_PITCH)
         offset = (
