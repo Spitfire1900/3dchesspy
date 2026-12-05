@@ -57,6 +57,7 @@ from chess3d.shaders import (
     set_camera_position,
     studio_shader,
 )
+from chess3d.sound import VOLUMES, SoundBank
 
 # --------------------------------------------------------------- fixed camera
 # The reference look: a symmetric corner view through a moderate lens, so
@@ -389,6 +390,7 @@ class Chess3D:
         self._rmb_dragging = False
         self._mmb_last: Vec2 | None = None
 
+        self.sound = SoundBank()
         self._build_scene()
         self._build_ui()
         self._rebuild_piece_entities()
@@ -1094,8 +1096,13 @@ class Chess3D:
             scale=1.05,
             color=TEXT_MAIN,
         )
-        button.on_click = on_click
+        silent = on_click in (self._on_undo, self._on_new_game)
+        button.on_click = on_click if silent else partial(self._clicked, on_click)
         return button
+
+    def _clicked(self, handler) -> None:
+        self.sound.play('ui_click')
+        handler()
 
     def _build_bottom_bars(self, left: Vec2, right: Vec2) -> None:
         def divider(parent, x):
@@ -1122,16 +1129,18 @@ class Chess3D:
         self._bar_button(right_bar, 'Quit', 'quit', 0.12, 0.2, application.quit)
 
     def _build_settings(self) -> None:
-        self.settings = {'animations': True, 'guides': True, 'glow': True}
-        self.settings_panel = self._panel(Vec2(0, 0.02), (0.56, 0.28), alpha=244)
+        self.settings = {'sound': True, 'animations': True, 'guides': True, 'glow': True}
+        self.settings_panel = self._panel(Vec2(0, 0.02), (0.56, 0.4), alpha=244)
         rows = (
+            ('sound', 'Sound effects'),
+            ('volume', 'Volume'),
             ('animations', 'Animate moves'),
             ('guides', 'Cross-board light beams'),
             ('glow', 'Pulsing highlights'),
         )
         self.settings_buttons = {}
         for i, (key, label) in enumerate(rows):
-            y = 0.07 - i * 0.07
+            y = 0.13 - i * 0.07
             Text(
                 parent=self.settings_panel,
                 text=label,
@@ -1147,14 +1156,18 @@ class Chess3D:
                 position=(0.17, y),
                 color=BUTTON_ON,
             )
-            button.on_click = partial(self._toggle_setting, key)
+            if key == 'volume':
+                button.text = f'{round(self.sound.volume * 100)}%'
+                button.on_click = self._cycle_volume
+            else:
+                button.on_click = partial(self._toggle_setting, key)
             self.settings_buttons[key] = button
         close = Button(
             parent=self.settings_panel,
             text='Close',
             color=BUTTON_FILL,
             scale=(0.2, 0.045),
-            position=(0, -0.105),
+            position=(0, -0.165),
         )
         close.text_entity.color = TEXT_MAIN
         close.on_click = self._toggle_settings
@@ -1163,8 +1176,17 @@ class Chess3D:
     def _toggle_settings(self) -> None:
         self.settings_panel.enabled = not self.settings_panel.enabled
 
+    def _cycle_volume(self) -> None:
+        i = min(range(len(VOLUMES)), key=lambda k: abs(VOLUMES[k] - self.sound.volume))
+        self.sound.volume = VOLUMES[(i + 1) % len(VOLUMES)]
+        self.settings_buttons['volume'].text = f'{round(self.sound.volume * 100)}%'
+        self.sound.play('ui_click')
+
     def _toggle_setting(self, key: str) -> None:
         self.settings[key] = not self.settings[key]
+        if key == 'sound':
+            self.sound.enabled = self.settings[key]
+        self.sound.play('ui_click')
         button = self.settings_buttons[key]
         button.text = 'On' if self.settings[key] else 'Off'
         button.color = BUTTON_ON if self.settings[key] else BUTTON_OFF
@@ -1547,6 +1569,8 @@ class Chess3D:
         if self.pending_promotion is not None or self._modal_open():
             return  # promotion picker, help, lessons and settings are modal
         if hovered is None:
+            if self.selected is not None:
+                self.sound.play('deselect')
             self._clear_selection()
             return
         # Destination markers are see-through, so a legal target remains clickable
@@ -1587,6 +1611,7 @@ class Chess3D:
         if self.game.state is not GameState.PLAYING:
             return
         self.selected = piece
+        self.sound.play('select')
         self.selected_moves = {move.to: move for move in self.game.legal_moves(piece)}
         self.select_marker.position = self._world(piece.pos) + Vec3(0, 0.02, 0)
         self.select_marker.enabled = True
@@ -1657,21 +1682,44 @@ class Chess3D:
         move = self.selected_moves.get(target)
         if move is None:
             self._clear_selection()
+            self.sound.play('invalid')
             return
         if move.kind is MoveKind.PROMOTION:
             self.pending_promotion = move
             self.promo_panel.enabled = True
+            self.sound.play('ui_click')
             return
-        self.game.apply_move(move)
-        self._sync()
+        self._play_move(move)
 
     def _choose_promotion(self, piece_type: PieceType) -> None:
         if self.pending_promotion is None:
             return
-        self.game.apply_move(self.pending_promotion, promotion=piece_type)
+        move = self.pending_promotion
         self.pending_promotion = None
         self.promo_panel.enabled = False
+        self._play_move(move, promotion=piece_type)
+
+    def _play_move(self, move: Move, promotion: PieceType | None = None) -> None:
+        capture = self.game.grid.get(move.to) is not None or move.captured_at is not None
+        cross = move.to[0] != move.frm[0]
+        self.game.apply_move(move, promotion=promotion)
         self._sync()
+        state = self.game.state
+        if state is GameState.DRAW:
+            event = 'draw'
+        elif state is not GameState.PLAYING:
+            event = 'win'
+        elif self.game.in_check:
+            event = 'check'
+        elif move.kind is MoveKind.PROMOTION:
+            event = 'promote'
+        elif move.kind is MoveKind.CASTLE:
+            event = 'castle'
+        elif capture:
+            event = 'capture'
+        else:
+            event = 'move_cross' if cross else 'move'
+        self.sound.play(event)
 
     def _clear_selection(self) -> None:
         if self.selected is not None:
@@ -1696,6 +1744,7 @@ class Chess3D:
             return
         if self.game.undo_move():
             self._sync()
+            self.sound.play('undo')
 
     def _on_new_game(self) -> None:
         if self.pending_promotion is not None:
@@ -1704,6 +1753,7 @@ class Chess3D:
         self.game.reset()
         self._rebuild_piece_entities()
         self._sync()
+        self.sound.play('new_game')
 
     # ----------------------------------------------------------------- state
 
