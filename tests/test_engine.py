@@ -462,3 +462,50 @@ def test_undo_restores_full_state(game: Game) -> None:
     assert (1, 3, 4) not in game.grid
     assert game.state is GameState.PLAYING
     assert not game.undo_move()
+
+
+# ------------------------------------------------------------ teaching content
+
+
+def test_guide_covers_every_piece_type():
+    from chess3d.guide import PIECE_GUIDE, PIECE_ORDER, lesson_sections
+
+    assert set(PIECE_GUIDE) == set(PieceType)
+    assert set(PIECE_ORDER) == set(PieceType) and len(PIECE_ORDER) == len(PieceType)
+    for lesson in PIECE_GUIDE.values():
+        assert 2 <= len(lesson.glance) <= 3
+        assert [title for title, _ in lesson_sections(lesson)] == [
+            'How it moves',
+            'Special rules',
+            'Tips',
+        ]
+
+
+def test_guide_reach_matches_engine():
+    """The 'Boards' claim shown on a piece card must agree with the rules."""
+    from chess3d.guide import PIECE_GUIDE
+
+    game = Game()
+    for piece_type, lesson in PIECE_GUIDE.items():
+        if piece_type is PieceType.PAWN:
+            continue
+        clear_board(game)
+        probe = add(game, piece_type, Color.WHITE, (1, 3, 3))
+        levels = {move.to[0] for move in game.legal_moves(probe)}
+        if lesson.reach == 'Own board only':
+            assert levels <= {1}, piece_type
+        elif lesson.reach == 'Always another board':
+            assert 1 not in levels, piece_type
+        else:
+            assert levels - {1}, piece_type
+
+
+def test_help_sections_unique_and_wrapped():
+    from chess3d.guide import HELP_SECTIONS, wrap
+
+    keys = [section.key for section in HELP_SECTIONS]
+    assert len(keys) == len(set(keys)) and 'pieces' in keys
+    for section in HELP_SECTIONS:
+        text = wrap(section.body, 84)
+        assert all(len(line) <= 84 for line in text.splitlines())
+        assert len(text.splitlines()) <= 22  # must fit the help panel body

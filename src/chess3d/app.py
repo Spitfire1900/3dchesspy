@@ -43,6 +43,13 @@ from ursina.prefabs.sky import Sky
 from ursina.shaders.unlit_shader import unlit_shader
 
 from chess3d.engine import PROMOTABLE, Color, Game, GameState, Move, MoveKind, Piece, PieceType
+from chess3d.guide import (
+    HELP_SECTIONS,
+    PIECE_GUIDE,
+    PIECE_ORDER,
+    lesson_sections,
+    wrap,
+)
 from chess3d.pieces3d import build_piece_mesh
 from chess3d.shaders import (
     KEY_DIR,
@@ -143,23 +150,6 @@ PIECE_NAMES = {
     PieceType.ABBEY: 'Abbey (Bishop)',
     PieceType.CANNON: 'Cannon (Knight)',
     PieceType.GALLEY: 'Galley (Rook)',
-}
-MOVE_HINTS = {
-    PieceType.KING: ('One step, 26 directions', 'Castles on its own board'),
-    PieceType.QUEEN: ('Slides, equal steps on', 'every axis it moves in'),
-    PieceType.BISHOP: ('Diagonals, 2D and true 3D', 'May change boards'),
-    PieceType.KNIGHT: ('L-shape jump', 'Never changes board'),
-    PieceType.ROOK: ('Files, ranks and levels', 'plus vertical diagonals'),
-    PieceType.PAWN: ('Forward; double-step start', 'Diagonal capture; promotes'),
-    PieceType.PRINCE: ('Moves like the king', 'Own board; never in check'),
-    PieceType.PRINCESS: ('Moves like the queen', 'Locked to its own board'),
-    PieceType.ABBEY: ('Moves like the bishop', 'Locked to its own board'),
-    PieceType.CANNON: (
-        'Knight-like jumps, always',
-        'changing board: 3 along one',
-        'axis, 2-and-1 on the others',
-    ),
-    PieceType.GALLEY: ('Moves like the rook', 'Locked to its own board'),
 }
 
 
@@ -386,6 +376,7 @@ class Chess3D:
 
         self.game = Game()
         self.selected: Piece | None = None
+        self.inspected: Piece | None = None  # enemy piece being looked at (no moves)
         self.selected_moves: dict[tuple, Move] = {}
         self.pending_promotion: Move | None = None
         self.piece_entities: dict[int, Entity] = {}
@@ -719,7 +710,7 @@ class Chess3D:
 
     # -------------------------------------------------------------------- UI
 
-    def _panel(self, position, scale, alpha=215, border=None) -> Entity:
+    def _panel(self, position, scale, alpha=215, border=None, modal=False) -> Entity:
         """Rounded glass panel with a glowing edge.
 
         Returns an UNSCALED root at ``position``; parent content to the root
@@ -728,6 +719,17 @@ class Chess3D:
         """
         root = Entity(parent=camera.ui, position=position)
         w, h = scale
+        if modal:
+            # Draw above the whole HUD, dim what is behind it and swallow clicks.
+            root.z = -5
+            Entity(
+                parent=root,
+                model='quad',
+                color=color.rgba32(20, 6, 16, 225),
+                scale=(4, 4),
+                z=0.5,
+                collider='box',
+            )
         rgb = border if border is not None else BRASS_LIGHT_RGB
         rgb = tuple(
             int(round(rgb[i] * 255)) if max(rgb[0], rgb[1], rgb[2]) <= 1.0 else int(rgb[i])
@@ -800,6 +802,7 @@ class Chess3D:
             button.on_click = partial(self._choose_promotion, piece_type)
         self.promo_panel.enabled = False
 
+        self._build_lesson()
         self._build_help()
         self._build_settings()
         self._anchor_ui()
@@ -955,56 +958,91 @@ class Chess3D:
             self.minimap_dots[level] = dots
 
     def _build_piece_card(self) -> None:
-        """Right-hand card describing the selected piece."""
+        """Right-hand card: a high-level summary of the selected / inspected piece,
+        with a button that opens the full lesson (or the help when idle)."""
         x_center = window.top_right.x - 0.03 - 0.15
-        card = self._panel(Vec2(x_center, 0.29), (0.30, 0.36))
-        self.card_panel = card
+        card = self._panel(Vec2(x_center, 0.23), (0.30, 0.48))
+        left_x = -0.135
         self.card_title = Text(
             parent=card,
             text='Click a piece',
             origin=(-0.5, 0.5),
-            position=(-0.135, 0.155),
+            position=(left_x, 0.215),
             scale=1.15,
             color=TEXT_MAIN,
         )
-        self.card_hint = Text(
+        self.card_side = Text(
             parent=card,
             text='',
             origin=(-0.5, 0.5),
-            position=(-0.135, 0.108),
-            scale=0.62,
-            color=color.rgb32(150, 205, 255),
+            position=(left_x, 0.187),
+            scale=0.8,
+            color=TEXT_DIM,
         )
         self.card_preview_frame = Entity(  # thin frame around the preview
             parent=card,
             model='quad',
             enabled=False,
             color=color.rgba32(26, 10, 24, 255),
-            scale=(0.152, 0.197),
-            position=(0, 0.015, 0.005),
+            scale=(0.137, 0.177),
+            position=(0, 0.085, 0.005),
         )
         self.card_preview = Entity(
             parent=card,
             model='quad',
             enabled=False,
-            scale=(0.14, 0.185),
-            position=(0, 0.015),
+            scale=(0.125, 0.165),
+            position=(0, 0.085),
         )
-        self.card_moves = [
+        self.card_role = Text(  # one-line "what is it for"
+            parent=card,
+            text='',
+            origin=(-0.5, 0.5),
+            position=(left_x, -0.012),
+            scale=0.66,
+            color=color.rgb32(214, 170, 100),
+        )
+        self.card_moves = [  # the movement summary, a few short lines
             Text(
                 parent=card,
                 text='',
                 origin=(-0.5, 0.5),
-                position=(-0.135, -0.1 - i * 0.022),
-                scale=0.7,
+                position=(left_x, -0.07 - i * 0.021),
+                scale=0.66,
                 color=TEXT_MAIN,
             )
             for i in range(3)
         ]
+        self.card_reach = Text(
+            parent=card,
+            text='',
+            origin=(-0.5, 0.5),
+            position=(left_x, -0.142),
+            scale=0.66,
+            color=TEXT_DIM,
+        )
+        self.card_more = Button(
+            parent=card,
+            text='Learn more',
+            color=color.rgba32(176, 122, 40, 255),
+            highlight_color=color.rgba32(204, 150, 60, 255),
+            scale=(0.27, 0.036),
+            position=(0, -0.188),
+        )
+        self.card_more.text_entity.color = TEXT_MAIN
+        self.card_more.on_click = self._on_card_more
+        self.card_hint = Text(  # "click again" cycling hint
+            parent=card,
+            text='',
+            origin=(-0.5, 0.5),
+            position=(left_x, -0.222),
+            scale=0.55,
+            color=color.rgb32(214, 170, 100),
+        )
 
     def _build_legend(self, right: Vec2) -> None:
         x_center = right.x - 0.03 - 0.15
-        legend = self._panel(Vec2(x_center, -0.005), (0.30, 0.24))
+        legend = self._panel(Vec2(x_center, -0.135), (0.30, 0.24))
         entries = (
             (SELECT_HALO, 'Selected piece'),
             (MOVE_MARKER, 'Valid move'),
@@ -1134,39 +1172,257 @@ class Chess3D:
             piece = self.selected
             self._select(piece)
 
+    # --------------------------------------------------------------- help
+    # Both overlays are laid out for a 1.3 x 0.8 panel; the minimum window
+    # (960x600, aspect 1.6) leaves 1.6 x 1.0 of UI space.
+
+    HELP_W, HELP_H = 1.3, 0.8
+    BODY_WRAP = 84  # characters per line at body text scale 0.85
+
+    def _nav_button(self, parent, label, position, scale, on_click, tint=(24, 40, 80)) -> Button:
+        button = Button(
+            parent=parent,
+            text=label,
+            color=color.rgba32(*tint, 255),
+            highlight_color=color.rgba32(204, 150, 60, 255),
+            scale=scale,
+            position=position,
+        )
+        button.text_entity.color = TEXT_MAIN
+        button.on_click = on_click
+        return button
+
     def _build_help(self) -> None:
-        self.help_panel = self._panel(Vec2(0, 0), (0.9, 0.5), alpha=252)
-        lines = (
-            'Left-click one of your pieces, then a highlighted square.',
-            'Piece hidden behind another? Click the same spot again to cycle.',
-            'Right-click a glowing target to move through a piece in front of it.',
-            'Right-drag orbits, scroll zooms, middle-drag pans, R resets the view.',
-            'Win by checkmating the enemy king or capturing both princes.',
-            'The Y board plays standard chess; X and Z add the extra nobility,',
-            'all locked to their own board.',
+        w, h = self.HELP_W, self.HELP_H
+        self.help_panel = self._panel(Vec2(0, 0), (w, h), alpha=252, modal=True)
+        panel = self.help_panel
+        Text(
+            parent=panel,
+            text='3Dc Chess - Help',
+            origin=(-0.5, 0.5),
+            position=(-w / 2 + 0.04, h / 2 - 0.035),
+            scale=1.5,
+            color=TEXT_MAIN,
         )
-        for i, line in enumerate(lines):
-            Text(
-                parent=self.help_panel,
-                text=line,
-                origin=(0, 0.5),
-                position=(0, 0.17 - i * 0.05),
-                scale=0.9,
-                color=TEXT_MAIN if i < 4 else TEXT_DIM,
+        Text(
+            parent=panel,
+            text='New here? Close this and just play - White moves first. Reopen with H.',
+            origin=(-0.5, 0.5),
+            position=(-w / 2 + 0.04, h / 2 - 0.09),
+            scale=0.75,
+            color=TEXT_DIM,
+        )
+        self.help_tabs: list[Button] = []
+        for i, section in enumerate(HELP_SECTIONS):
+            tab = self._nav_button(
+                panel,
+                section.title,
+                (-w / 2 + 0.04 + 0.16, 0.225 - i * 0.062),
+                (0.32, 0.05),
+                partial(self._set_help_section, i),
             )
-        close = Button(
-            parent=self.help_panel,
-            text='Close',
-            color=BUTTON_FILL,
-            scale=(0.2, 0.05),
-            position=(0, -0.205),
+            self.help_tabs.append(tab)
+        self.help_heading = Text(
+            parent=panel,
+            text='',
+            origin=(-0.5, 0.5),
+            position=(-0.24, 0.25),
+            scale=1.25,
+            color=color.rgb32(244, 216, 162),
         )
-        close.text_entity.color = TEXT_MAIN
-        close.on_click = self._toggle_help
+        self.help_body = Text(
+            parent=panel,
+            text='',
+            origin=(-0.5, 0.5),
+            position=(-0.24, 0.2),
+            scale=0.85,
+            color=TEXT_MAIN,
+        )
+        # Piece buttons, shown on the "The Pieces" page only.
+        self.help_piece_buttons: list[Button] = []
+        for i, piece_type in enumerate(PIECE_ORDER):
+            button = self._nav_button(
+                panel,
+                PIECE_GUIDE[piece_type].name,
+                (-0.135 + (i % 4) * 0.215, -0.1 - (i // 4) * 0.06),
+                (0.2, 0.05),
+                partial(self._open_lesson, piece_type, True),
+                tint=(30, 90, 200),
+            )
+            self.help_piece_buttons.append(button)
+        self._nav_button(
+            panel,
+            'Previous',
+            (-0.15, -h / 2 + 0.045),
+            (0.22, 0.05),
+            partial(self._step_help, -1),
+        )
+        self._nav_button(
+            panel,
+            'Next >',
+            (0.1, -h / 2 + 0.045),
+            (0.22, 0.05),
+            partial(self._step_help, 1),
+        )
+        self._nav_button(
+            panel,
+            'Close',
+            (0.45, -h / 2 + 0.045),
+            (0.22, 0.05),
+            self._toggle_help,
+        )
+        self._help_index = 0
+        self._set_help_section(0)
         self.help_panel.enabled = False
 
+    def _set_help_section(self, index: int) -> None:
+        self._help_index = index % len(HELP_SECTIONS)
+        section = HELP_SECTIONS[self._help_index]
+        for i, tab in enumerate(self.help_tabs):
+            active = i == self._help_index
+            tab.color = color.rgba32(176, 122, 40, 255) if active else color.rgba32(66, 30, 46, 255)
+        self.help_heading.text = section.title
+        self.help_body.text = wrap(section.body, self.BODY_WRAP)
+        for button in self.help_piece_buttons:
+            button.enabled = section.key == 'pieces'
+
+    def _step_help(self, step: int) -> None:
+        self._set_help_section(self._help_index + step)
+
     def _toggle_help(self) -> None:
+        self.lesson_panel.enabled = False
         self.help_panel.enabled = not self.help_panel.enabled
+
+    # ------------------------------------------------------- piece lessons
+
+    def _build_lesson(self) -> None:
+        w, h = self.HELP_W, self.HELP_H
+        self.lesson_panel = self._panel(Vec2(0, 0), (w, h), alpha=252, modal=True)
+        panel = self.lesson_panel
+        self._lesson_type = PieceType.KING
+        self._lesson_white = True
+        self._lesson_tab = 0
+        left_x = -w / 2 + 0.04
+        self.lesson_frame = Entity(
+            parent=panel,
+            model='quad',
+            color=color.rgba32(26, 10, 24, 255),
+            scale=(0.272, 0.352),
+            position=(-0.49, 0.17, 0.005),
+        )
+        self.lesson_preview = Entity(
+            parent=panel, model='quad', scale=(0.26, 0.34), position=(-0.49, 0.17)
+        )
+        self.lesson_facts = Text(
+            parent=panel,
+            text='',
+            origin=(-0.5, 0.5),
+            position=(left_x, -0.045),
+            scale=0.75,
+            color=TEXT_MAIN,
+        )
+        self.lesson_title = Text(
+            parent=panel,
+            text='',
+            origin=(-0.5, 0.5),
+            position=(-0.3, h / 2 - 0.035),
+            scale=1.8,
+            color=TEXT_MAIN,
+        )
+        self.lesson_role = Text(
+            parent=panel,
+            text='',
+            origin=(-0.5, 0.5),
+            position=(-0.3, h / 2 - 0.1),
+            scale=0.9,
+            color=color.rgb32(214, 170, 100),
+        )
+        self.lesson_tabs: list[Button] = []
+        for i, name in enumerate(('How it moves', 'Special rules', 'Tips')):
+            self.lesson_tabs.append(
+                self._nav_button(
+                    panel,
+                    name,
+                    (-0.17 + i * 0.27, 0.23),
+                    (0.26, 0.05),
+                    partial(self._set_lesson_tab, i),
+                )
+            )
+        self.lesson_body = Text(
+            parent=panel,
+            text='',
+            origin=(-0.5, 0.5),
+            position=(-0.3, 0.17),
+            scale=1.0,
+            color=TEXT_MAIN,
+        )
+        self._nav_button(
+            panel, 'Prev piece', (-0.49, -0.2), (0.26, 0.045), partial(self._step_lesson, -1)
+        )
+        self._nav_button(
+            panel, 'Next piece >', (-0.49, -0.255), (0.26, 0.045), partial(self._step_lesson, 1)
+        )
+        self._nav_button(
+            panel, 'All help', (-0.1, -h / 2 + 0.045), (0.22, 0.05), self._lesson_to_help
+        )
+        self._nav_button(panel, 'Close', (0.2, -h / 2 + 0.045), (0.22, 0.05), self._toggle_lesson)
+        self.lesson_panel.enabled = False
+
+    def _open_lesson(self, piece_type: PieceType, white: bool = True) -> None:
+        self.help_panel.enabled = False
+        self.settings_panel.enabled = False
+        self._lesson_type = piece_type
+        self._lesson_white = white
+        self._lesson_tab = 0
+        self._refresh_lesson()
+        self.lesson_panel.enabled = True
+
+    def _refresh_lesson(self) -> None:
+        lesson = PIECE_GUIDE[self._lesson_type]
+        side = 'white' if self._lesson_white else 'black'
+        self.lesson_preview.texture = _asset('previews', f'{self._lesson_type.value}_{side}.png')
+        self.lesson_title.text = lesson.name
+        self.lesson_role.text = lesson.role
+        facts = [f'Boards: {lesson.reach}']
+        if lesson.like:
+            facts.append(f'Like: {lesson.like}')
+        self.lesson_facts.text = '\n'.join(facts)
+        sections = lesson_sections(lesson)
+        for i, tab in enumerate(self.lesson_tabs):
+            active = i == self._lesson_tab
+            tab.color = color.rgba32(176, 122, 40, 255) if active else color.rgba32(66, 30, 46, 255)
+        self.lesson_body.text = wrap(sections[self._lesson_tab][1], self.BODY_WRAP - 10)
+
+    def _set_lesson_tab(self, index: int) -> None:
+        self._lesson_tab = index
+        self._refresh_lesson()
+
+    def _step_lesson(self, step: int) -> None:
+        index = PIECE_ORDER.index(self._lesson_type)
+        self._lesson_type = PIECE_ORDER[(index + step) % len(PIECE_ORDER)]
+        self._lesson_tab = 0
+        self._refresh_lesson()
+
+    def _toggle_lesson(self) -> None:
+        self.lesson_panel.enabled = not self.lesson_panel.enabled
+
+    def _lesson_to_help(self) -> None:
+        self.lesson_panel.enabled = False
+        self._set_help_section(
+            HELP_SECTIONS.index(next(s for s in HELP_SECTIONS if s.key == 'pieces'))
+        )
+        self.help_panel.enabled = True
+
+    def _on_card_more(self) -> None:
+        piece = self.selected or self.inspected
+        if piece is None:
+            self._set_help_section(0)
+            self.help_panel.enabled = True
+        else:
+            self._open_lesson(piece.type, piece.color is Color.WHITE)
+
+    def _modal_open(self) -> bool:
+        return self.help_panel.enabled or self.settings_panel.enabled or self.lesson_panel.enabled
 
     # ------------------------------------------------------------ interaction
 
@@ -1188,7 +1444,7 @@ class Chess3D:
         elif key == 'middle mouse up':
             self._mmb_last = None
         elif key in ('scroll up', 'scroll down'):
-            if not (self.help_panel.enabled or self.settings_panel.enabled):
+            if not self._modal_open():
                 factor = 0.9 if key == 'scroll up' else 1 / 0.9
                 self.cam_dist = min(MAX_DIST, max(MIN_DIST, self.cam_dist * factor))
                 self._apply_camera()
@@ -1197,7 +1453,9 @@ class Chess3D:
         elif key == 'h':
             self._toggle_help()
         elif key == 'escape':
-            if self.settings_panel.enabled:
+            if self.lesson_panel.enabled:
+                self._toggle_lesson()
+            elif self.settings_panel.enabled:
                 self._toggle_settings()
             elif self.help_panel.enabled:
                 self._toggle_help()
@@ -1286,12 +1544,8 @@ class Chess3D:
         self._update_piece_card()
 
     def _handle_click(self, hovered, through: bool = False) -> None:
-        if (
-            self.pending_promotion is not None
-            or self.help_panel.enabled
-            or self.settings_panel.enabled
-        ):
-            return  # promotion picker, help and settings are modal
+        if self.pending_promotion is not None or self._modal_open():
+            return  # promotion picker, help, lessons and settings are modal
         if hovered is None:
             self._clear_selection()
             return
@@ -1322,6 +1576,8 @@ class Chess3D:
                 self._select_with_cycling(piece)
             elif self.selected is not None:
                 self._try_move(piece.pos)
+            else:
+                self._inspect(piece)
             return
         if square is not None:
             self._try_move(square)
@@ -1376,6 +1632,16 @@ class Chess3D:
         self._update_piece_card()
         self._update_minimaps()
 
+    def _inspect(self, piece: Piece) -> None:
+        """Look at a piece that cannot move now (the opponent's): the card shows
+        what it is and a blue marker flags it, but no moves are offered."""
+        self._clear_selection()
+        self.inspected = piece
+        self._cycle_info = None
+        self.select_marker.position = self._world(piece.pos) + Vec3(0, 0.02, 0)
+        self.select_marker.enabled = True
+        self._update_piece_card()
+
     def _marker_color(self, piece: Piece, target: tuple):
         """Green: empty square on the same board; gold: level change;
         red: capture."""
@@ -1413,6 +1679,7 @@ class Chess3D:
             if entity is not None:
                 entity.y = self._piece_world(self.selected.pos).y
         self.selected = None
+        self.inspected = None
         self.selected_moves = {}
         self.select_marker.enabled = False
         self.select_core.enabled = False
@@ -1495,21 +1762,36 @@ class Chess3D:
                 yield piece, entity
 
     def _update_piece_card(self) -> None:
-        piece = self.selected
-        self.card_panel.enabled = piece is not None
+        piece = self.selected or self.inspected
         if piece is None:
             self.card_title.text = ''
             self.card_title.color = TEXT_MAIN
+            self.card_side.text = 'to see what it does'
             self.card_hint.text = ''
             self.card_preview.enabled = False
             self.card_preview_frame.enabled = False
+            self.card_role.text = '\n'.join(
+                (
+                    'New to 3Dc? Click any piece',
+                    'to see how it moves, then a',
+                    'glowing square to play.',
+                )
+            )
             for line in self.card_moves:
                 line.text = ''
+            self.card_reach.text = ''
+            self.card_more.text = 'Open help guide'
+            self.card_more.text_entity.color = TEXT_MAIN
             return
         white = piece.color is Color.WHITE
         side = 'white' if white else 'black'
+        lesson = PIECE_GUIDE[piece.type]
         self.card_title.text = PIECE_NAMES[piece.type]
-        self.card_title.color = color.rgb32(250, 228, 172) if white else color.rgb32(176, 132, 168)
+        self.card_title.color = color.rgb32(244, 216, 162) if white else color.rgb32(176, 132, 168)
+        owner = 'White' if white else 'Black'
+        self.card_side.text = f'{owner} piece' + (
+            ' (not your turn)' if piece is self.inspected else ''
+        )
         if self._cycle_info is not None:
             index, total = self._cycle_info
             self.card_hint.text = f'Click again: next piece behind ({index}/{total})'
@@ -1518,8 +1800,12 @@ class Chess3D:
         self.card_preview.texture = _asset('previews', f'{piece.type.value}_{side}.png')
         self.card_preview.enabled = True
         self.card_preview_frame.enabled = True
-        for line, hint in zip(self.card_moves, MOVE_HINTS[piece.type], strict=False):
-            line.text = hint
+        self.card_role.text = wrap((lesson.role,), 34)
+        for i, line in enumerate(self.card_moves):
+            line.text = lesson.glance[i] if i < len(lesson.glance) else ''
+        self.card_reach.text = f'Boards: {lesson.reach}'
+        self.card_more.text = f'Learn more: {lesson.name}'
+        self.card_more.text_entity.color = TEXT_MAIN
 
     def _update_minimaps(self) -> None:
         for level in range(3):

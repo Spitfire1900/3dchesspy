@@ -36,6 +36,20 @@ Clicking a piece shows neon guiding highlights (they breathe gently):
 * **gold** — destinations on another board,
 * **red halo** — capturable pieces.
 
+### New-player help
+
+Nothing gets in the way of starting a game; the help is there when you want it.
+
+* The **piece card** (right) describes whatever you click: a one-line role, how
+  it moves at a glance and which boards it can reach. Clicking an enemy piece
+  just inspects it. **Learn more** opens a full lesson with tabs for
+  *How it moves*, *Special rules* and *Tips*, and Prev/Next piece browsing.
+* **Help** (button or **H**) is a sectioned manual: Quick Start, The Goal, The
+  Three Boards, Selecting & Moving, The Pieces (links to every lesson), Special
+  Moves, Camera & Controls and Beginner Tips.
+* All text lives in `src/chess3d/guide.py`, with tests that keep each piece's
+  "which boards" claim consistent with the rules engine.
+
 ## The rules (3Dc)
 
 * Three 8x8 boards stacked vertically: **X** (top), **Y** (middle) and **Z**
@@ -106,7 +120,8 @@ CHESS3D_SMOKE=4 CHESS3D_SMOKE_SHOT=/tmp/shot.png ./dist/3dchesspy
 | Pick a piece hidden behind another | **Click the same spot again** to cycle through the stacked pieces |
 | Pick from a minimap | Click a cell in a board's minimap (selects / moves) |
 | Orbit / zoom / pan the view | **Right-drag** / **scroll wheel** / **middle-drag**; **R** resets |
-| Toggle help overlay | **H** key or **Help** button |
+| Inspect any piece (incl. the opponent's) | Click it; **Learn more** on the card opens its lesson |
+| Toggle help | **H** key or **Help** button (**Esc** closes) |
 | Undo last move / restart | Bottom-bar buttons |
 | Quit | **Esc** or the **Quit** button |
 
@@ -123,6 +138,7 @@ poetry run ruff check .    # linting
 Project layout:
 
 * `src/chess3d/engine.py` — pure rules engine (no UI dependencies).
+* `src/chess3d/guide.py` — help sections and per-piece lessons (pure data).
 * `src/chess3d/pieces3d.py` — lathe-profile piece meshes (turned Staunton
   style).
 * `src/chess3d/app.py` — the single-window Ursina front-end (fixed camera,
