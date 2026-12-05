@@ -61,6 +61,7 @@ CAM_PITCH = 24.0
 CAM_DIST = 57.5
 HORIZONTAL_FOV = 29.6
 
+WIDE_BODIES = {PieceType.KNIGHT, PieceType.CANNON, PieceType.GALLEY}
 PIECE_SCALE = 1.2  # pieces are drawn bold: nearly a full square wide
 SLAB = 8.4  # glass slab edge length (squares span 8)
 FLOOR_Y = -2.3
@@ -161,7 +162,7 @@ def _white_texture() -> Texture:
     return _WHITE
 
 
-def _glow(entity: Entity, order: int = 20, depth_test: bool = True) -> Entity:
+def _glow(entity: Entity, order: int = 20, depth_test: bool = True, xray: bool = False) -> Entity:
     """Make ``entity`` an additive, depth-read-only light sprite."""
     entity.shader = glow_shader
     entity.set_attrib(
@@ -170,6 +171,8 @@ def _glow(entity: Entity, order: int = 20, depth_test: bool = True) -> Entity:
         )
     )
     entity.set_depth_write(False)
+    if xray:
+        entity.set_depth_test(False)
     entity.set_bin('fixed', order)
     return entity
 
@@ -184,6 +187,8 @@ def _soft(entity: Entity, order: int = 10) -> Entity:
 def apply_piece_material(root: Entity, white: bool) -> None:
     """Give every part of a piece the glossy ivory (white) or ebony (black) look."""
     for child in root.children:
+        if getattr(child, 'is_pick', False):
+            continue
         if child.texture is None:  # lathe meshes: an unbound sampler reads black
             child.texture = _white_texture()
         child.shader = studio_shader
@@ -327,6 +332,9 @@ class Chess3D:
         self._rebuild_piece_entities()
         self._apply_camera()
 
+        if os.environ.get('CHESS3D_PROBE'):  # dev aid: print window pixels of squares
+            invoke(self._probe, delay=2.0)
+
         smoke = os.environ.get('CHESS3D_SMOKE')
         if smoke:
             invoke(self._smoke_shutdown, delay=max(0.5, float(smoke)))
@@ -412,6 +420,7 @@ class Chess3D:
                     texture=_asset('marker_glow.png'),
                 ),
                 order=30,
+                xray=True,
             )
             for _ in range(96)
         ]
@@ -425,6 +434,7 @@ class Chess3D:
                 texture=_asset('marker_glow.png'),
             ),
             order=31,
+            xray=True,
         )
         self.select_core = _glow(
             Entity(
@@ -546,10 +556,26 @@ class Chess3D:
         root.scale = PIECE_SCALE
         root.piece = piece
         root.mesh_type = piece.type
-        root.collider = BoxCollider(root, center=Vec3(0, 1.0, 0), size=Vec3(0.85, 2.3, 0.85))
         build_piece_mesh(root, piece.type, piece.color)
         self._decorate_piece(root)
+        self._add_pick_colliders(root)
         return root
+
+    def _add_pick_colliders(self, root: Entity) -> None:
+        """Tight click targets: a flat disc for the base plus a slim body box
+        sized to the piece, so tall boxes never swallow clicks meant for the
+        pieces and squares behind them."""
+        height = PIECE_HEIGHT[root.piece.type]
+        wide = root.piece.type in WIDE_BODIES
+        body_w = 0.66 if wide else 0.44
+        for center, size in (
+            (Vec3(0, 0.09, 0), Vec3(0.74, 0.18, 0.74)),
+            (Vec3(0, 0.18 + (height - 0.18) / 2, 0), Vec3(body_w, height - 0.18, body_w)),
+        ):
+            pick = Entity(parent=root)
+            pick.is_pick = True
+            pick.piece = root.piece
+            pick.collider = BoxCollider(pick, center=center, size=size)
 
     def _decorate_piece(self, root: Entity) -> None:
         """Glossy ivory / ebony material, plus a soft contact shadow stretched
@@ -735,7 +761,9 @@ class Chess3D:
                         color=base,
                         scale=(cell, cell),
                         position=(gx, gy),
+                        collider='box',
                     )
+                    cells[(rank, file)].square = (level, rank, file)
                     dots[(rank, file)] = Entity(
                         parent=panel,
                         model='quad',
@@ -1025,6 +1053,8 @@ class Chess3D:
     def input(self, key: str) -> None:
         if key == 'left mouse down':
             self._handle_click(mouse.hovered_entity)
+        elif key == 'right mouse down':
+            self._handle_click(mouse.hovered_entity, through=True)
         elif key == 'h':
             self._toggle_help()
         elif key == 'escape':
@@ -1035,7 +1065,50 @@ class Chess3D:
             else:
                 application.quit()
 
-    def _handle_click(self, hovered) -> None:
+    def _ui_point(self, world: Vec3) -> Vec2 | None:
+        """Project a world point to camera.ui coordinates (None if behind the camera)."""
+        if not hasattr(self, '_projector'):
+            self._projector = Entity(parent=self.boards, enabled=True)
+        self._projector.position = world
+        return self._projector.screen_position
+
+    def _target_under_cursor(self) -> tuple | None:
+        """The legal destination whose marker footprint is under the cursor.
+
+        Markers are drawn see-through, so a target hidden behind a piece is still
+        visible and must still be clickable; this picks by screen footprint
+        instead of by 3D collider.  The nearest-to-cursor footprint wins."""
+        if self.selected is None:
+            return None
+        cursor = mouse.position
+        best, best_d = None, 1e9
+        for target in self.selected_moves:
+            centre = self._world(target)
+            quad = [
+                self._ui_point(centre + Vec3(dx * 0.46, 0.02, dz * 0.46))
+                for dx, dz in ((-1, -1), (1, -1), (1, 1), (-1, 1))
+            ]
+            if any(q is None for q in quad):
+                continue
+            inside = True
+            sign = 0
+            for i in range(4):
+                a, b = quad[i], quad[(i + 1) % 4]
+                cross = (b.x - a.x) * (cursor.y - a.y) - (b.y - a.y) * (cursor.x - a.x)
+                if cross != 0:
+                    if sign == 0:
+                        sign = 1 if cross > 0 else -1
+                    elif (cross > 0) != (sign > 0):
+                        inside = False
+                        break
+            if inside:
+                mid = self._ui_point(centre)
+                d = (mid - cursor).length() if mid is not None else 0
+                if d < best_d:
+                    best, best_d = target, d
+        return best
+
+    def _handle_click(self, hovered, through: bool = False) -> None:
         if (
             self.pending_promotion is not None
             or self.help_panel.enabled
@@ -1045,8 +1118,28 @@ class Chess3D:
         if hovered is None:
             self._clear_selection()
             return
+        # Destination markers are see-through, so a legal target remains clickable
+        # even when a piece stands in front of it.  A click lands on the marker
+        # unless it hits one of your own other pieces (that re-selects, as usual);
+        # right-click always goes through.
+        target = self._target_under_cursor() if not isinstance(hovered, Button) else None
+        if target is not None:
+            front = getattr(hovered, 'piece', None)
+            if front is None and getattr(hovered, 'square', None) is not None:
+                front = self.game.grid.get(hovered.square)
+            own_front = (
+                front is not None
+                and front.color is self.game.to_move
+                and front is not self.selected
+            )
+            if through or not own_front:
+                self._try_move(target)
+                return
         piece = getattr(hovered, 'piece', None)
         square = getattr(hovered, 'square', None)
+        if piece is None and square is not None:
+            # A square (3D or minimap cell) that holds a piece acts as that piece.
+            piece = self.game.grid.get(square)
         if piece is not None:
             if piece.color is self.game.to_move:
                 self._select(piece)
@@ -1192,6 +1285,7 @@ class Chess3D:
                     destroy(child)
                 build_piece_mesh(entity, piece.type, piece.color)
                 self._decorate_piece(entity)
+                self._add_pick_colliders(entity)
                 entity.mesh_type = piece.type
 
         for square in self.squares.values():
@@ -1248,6 +1342,14 @@ class Chess3D:
                 base = color.rgb32(90, 78, 66) if (rank + file) % 2 else color.rgb32(198, 176, 142)
                 if check_cell == (rank, file):
                     base = CHECK_SQUARE
+                target = self.selected_moves.get((level, rank, file))
+                if self.selected is not None and target is not None:
+                    tint = self._marker_color(self.selected, (level, rank, file))
+                    base = color.rgb(
+                        base[0] * 0.35 + tint[0] * 0.65,
+                        base[1] * 0.35 + tint[1] * 0.65,
+                        base[2] * 0.35 + tint[2] * 0.65,
+                    )
                 cell.color = base
                 piece = self.game.grid.get((level, rank, file))
                 dot = dots[(rank, file)]
@@ -1320,6 +1422,18 @@ class Chess3D:
         set_camera_position(camera.position)
 
     # ------------------------------------------------------------------ misc
+
+    def _probe(self) -> None:
+        """CHESS3D_PROBE='l,r,f;l,r,f': print window-pixel positions of squares
+        (piece-chest height for pieces) so external drivers can click them."""
+        ox, oy = window.position if hasattr(window, 'position') else (0, 0)
+        for spec in os.environ['CHESS3D_PROBE'].split(';'):
+            pos = tuple(int(v) for v in spec.split(','))
+            lift = 0.9 if pos in self.game.grid else 0.05
+            ui = self._ui_point(self._world(pos) + Vec3(0, lift, 0))
+            px = (ui.x / window.aspect_ratio + 0.5) * window.size[0]
+            py = (0.5 - ui.y) * window.size[1]
+            print(f'PROBE {spec} {px:.0f} {py:.0f}', flush=True)
 
     def _smoke_shutdown(self) -> None:
         """CHESS3D_SMOKE support: screenshot + quit, for headless testing."""

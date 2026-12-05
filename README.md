@@ -104,6 +104,8 @@ CHESS3D_SMOKE=4 CHESS3D_SMOKE_SHOT=/tmp/shot.png ./dist/3dchesspy
 | Action | Input |
 | --- | --- |
 | Select / move a piece | Left-click the piece, then a highlighted square |
+| Move *through* a piece in front of a target | **Right-click** the see-through marker |
+| Pick from a minimap | Click a cell in a board's minimap (selects / moves) |
 | Toggle help overlay | **H** key or **Help** button |
 | Undo last move / restart | Bottom-bar buttons |
 | Quit | **Esc** or the **Quit** button |
