@@ -16,7 +16,7 @@ import os
 import sys
 import threading
 from functools import partial
-from math import atan, atan2, cos, degrees, hypot, radians, sin, tan
+from math import atan2, degrees, sin
 from pathlib import Path
 from time import monotonic
 
@@ -56,9 +56,56 @@ from chess3d.guide import (
     lesson_sections,
     wrap,
 )
+from chess3d.layout import (
+    BOARD_DX,
+    BOARD_DZ,
+    BRASS_DARK_RGB,
+    BRASS_LIGHT_RGB,
+    BRASS_MATERIAL,
+    BRASS_RGB,
+    CAM_DIST,
+    CAM_PITCH,
+    CAM_YAW,
+    CAPTURE_MARKER_RGBA,
+    CHECK_SQUARE_RGB,
+    FLOOR_Y,
+    FRAME_EDGE_RGB,
+    FRAME_RGB,
+    LEVEL_GAP,
+    LEVEL_MARKER_RGBA,
+    MAX_DIST,
+    MIN_DIST,
+    MINI_DARK_RGB,
+    MINI_LIGHT_RGB,
+    MOVE_MARKER_RGBA,
+    PIECE_HEIGHT,
+    PIECE_NAMES,
+    PIECE_SCALE,
+    PITCH_MAX,
+    PITCH_MIN,
+    PROFILE_YAW,
+    SELECT_CORE_RGBA,
+    SELECT_HALO_RGBA,
+    SHADOW_DIR,
+    SLAB,
+    SLAB_MATERIAL,
+    WIDE_BODIES,
+    camera_pose,
+    marker_kind,
+    move_event,
+    pan_target,
+    piece_material,
+    square_material,
+    status_string,
+)
+from chess3d.layout import (
+    CAM_CENTER as CAM_CENTER_XYZ,
+)
+from chess3d.layout import (
+    world as layout_world,
+)
 from chess3d.pieces3d import build_piece_mesh
 from chess3d.shaders import (
-    KEY_DIR,
     glow_shader,
     set_camera_position,
     studio_shader,
@@ -67,68 +114,20 @@ from chess3d.sound import AMBIENCE_VOLUMES, VOLUMES, Ambience, SoundBank
 from chess3d.tutorial import FINISHED as TUTORIAL_FINISHED
 from chess3d.tutorial import LESSONS as TUTORIAL_LESSONS
 
-# --------------------------------------------------------------- fixed camera
-# The reference look: a symmetric corner view through a moderate lens, so
-# the three boards keep near-identical perspective.  The camera never moves.
+# Camera, scene layout and palette numbers live in chess3d.layout (shared with
+# the browser build); only Ursina-typed values are built here.
 CPU_MIN_DELAY = 0.5  # seconds before the computer plays its move
-CAM_CENTER = Vec3(0.83, 2.89, 8.16)
-CAM_YAW = 220.5
-CAM_PITCH = 24.0
-CAM_DIST = 57.5
-MIN_DIST = 30.0
-MAX_DIST = 85.0
-PITCH_MIN = 15.0
-PITCH_MAX = 70.0
-HORIZONTAL_FOV = 29.6  # minimum horizontal extent
-VERTICAL_FOV = 23.0  # minimum vertical extent (stack of 3 boards + margin)
-
-WIDE_BODIES = {PieceType.KNIGHT, PieceType.CANNON, PieceType.GALLEY}
-PIECE_SCALE = 1.2  # pieces are drawn bold: nearly a full square wide
-SLAB = 8.4  # stone slab edge length (squares span 8)
-FLOOR_Y = -2.3
-# Horizontal direction shadows fall (away from the key light), unit length.
-_sl = hypot(KEY_DIR[0], KEY_DIR[2])
-SHADOW_DIR = (-KEY_DIR[0] / _sl, -KEY_DIR[2] / _sl)
-PIECE_HEIGHT = {
-    PieceType.PAWN: 0.95,
-    PieceType.ROOK: 1.30,
-    PieceType.KNIGHT: 1.45,
-    PieceType.BISHOP: 1.70,
-    PieceType.QUEEN: 2.05,
-    PieceType.KING: 2.30,
-    PieceType.PRINCE: 1.90,
-    PieceType.PRINCESS: 1.85,
-    PieceType.ABBEY: 1.75,
-    PieceType.CANNON: 1.15,
-    PieceType.GALLEY: 1.10,
-}
-LEVEL_GAP = 4.0  # vertical spacing between board planes
-BOARD_DX = 0.68  # each level steps sideways...
-BOARD_DZ = 7.32  # ...and back, so the cascade steps diagonally across the screen
-BOARD_NAMES = ('Z - Bottom Board', 'Y - Middle Board', 'X - Top Board')
+CAM_CENTER = Vec3(*CAM_CENTER_XYZ)
 
 # ------------------------------------------------------------ scene palette
 # Promenade / Deep Space 9: burgundy + aubergine, terracotta, brushed brass,
 # lantern amber, and one cold Celestial-Temple blue-white accent.
-FRAME_RGB = (
-    (214, 52, 66),  # Z board: Bajoran crimson inlay
-    (44, 190, 176),  # Y board: Quark's-bar teal inlay
-    (246, 184, 62),  # X board: latinum gold inlay
-)
-FRAME_EDGE_RGB = (
-    (255, 140, 140),
-    (140, 245, 228),
-    (255, 226, 140),
-)
-BRASS_RGB = (196, 146, 66)
-BRASS_LIGHT_RGB = (240, 200, 118)
-BRASS_DARK_RGB = (96, 60, 28)
-CHECK_SQUARE = color.rgb32(210, 50, 40)
-SELECT_HALO = color.rgba32(120, 190, 255, 160)  # wormhole blue-white
-SELECT_CORE = color.rgba32(225, 240, 255, 220)
-MOVE_MARKER = color.rgba32(70, 235, 140, 215)
-LEVEL_MARKER = color.rgba32(255, 200, 60, 225)
-CAPTURE_MARKER = color.rgba32(255, 70, 60, 235)
+CHECK_SQUARE = color.rgb32(*CHECK_SQUARE_RGB)
+SELECT_HALO = color.rgba32(*SELECT_HALO_RGBA)
+SELECT_CORE = color.rgba32(*SELECT_CORE_RGBA)
+MOVE_MARKER = color.rgba32(*MOVE_MARKER_RGBA)
+LEVEL_MARKER = color.rgba32(*LEVEL_MARKER_RGBA)
+CAPTURE_MARKER = color.rgba32(*CAPTURE_MARKER_RGBA)
 
 BRASS_TEXT = color.rgb32(232, 186, 98)
 TEXT_MAIN = color.rgb32(246, 228, 190)
@@ -143,24 +142,10 @@ PANEL_EDGE = color.rgba32(*BRASS_RGB, 230)
 BUTTON_FILL = color.rgba32(86, 28, 48, 255)
 BUTTON_ON = color.rgba32(176, 122, 40, 255)
 BUTTON_OFF = color.rgba32(66, 46, 56, 255)
-MINI_LIGHT = color.rgb32(214, 184, 140)
-MINI_DARK = color.rgb32(122, 50, 66)
+MINI_LIGHT = color.rgb32(*MINI_LIGHT_RGB)
+MINI_DARK = color.rgb32(*MINI_DARK_RGB)
 MINI_GRID_TOP = 0.08  # minimap grid top edge, relative to its panel centre
 FONT_PATH = 'assets/fonts/Yrsa-SemiBold.ttf'  # bundled warm serif (SIL OFL)
-
-PIECE_NAMES = {
-    PieceType.KING: 'King',
-    PieceType.QUEEN: 'Queen',
-    PieceType.BISHOP: 'Bishop',
-    PieceType.KNIGHT: 'Knight',
-    PieceType.ROOK: 'Rook',
-    PieceType.PAWN: 'Pawn',
-    PieceType.PRINCE: 'Prince',
-    PieceType.PRINCESS: 'Princess',
-    PieceType.ABBEY: 'Abbey (Bishop)',
-    PieceType.CANNON: 'Cannon (Knight)',
-    PieceType.GALLEY: 'Galley (Rook)',
-}
 
 
 def _asset(*parts: str) -> str:
@@ -210,27 +195,8 @@ def apply_piece_material(root: Entity, white: bool) -> None:
         if child.texture is None:  # lathe meshes: an unbound sampler reads black
             child.texture = _white_texture()
         child.shader = studio_shader
-        mat = getattr(child, 'mat', 'body')
-        if mat == 'glow':
-            child.set_shader_input('gloss', 120.0)
-            child.set_shader_input('spec_amount', 0.8)
-            child.set_shader_input('reflectivity', 0.2)
-            child.set_shader_input('rim_amount', 0.2)
-            child.set_shader_input('emission', 0.8)
-            child.set_shader_input('exposure', 1.1)
-        elif mat == 'metal':
-            child.set_shader_input('gloss', 90.0)
-            child.set_shader_input('spec_amount', 1.3)
-            child.set_shader_input('reflectivity', 0.5)
-            child.set_shader_input('rim_amount', 0.35)
-            child.set_shader_input('metal', 1.0)
-            child.set_shader_input('exposure', 1.0)
-        else:
-            child.set_shader_input('gloss', 45.0 if white else 150.0)
-            child.set_shader_input('spec_amount', 0.35 if white else 1.3)
-            child.set_shader_input('reflectivity', 0.12 if white else 0.2)
-            child.set_shader_input('rim_amount', 0.25 if white else 0.3)
-            child.set_shader_input('exposure', 1.0 if white else 1.05)
+        for key, value in piece_material(getattr(child, 'mat', 'body'), white).items():
+            child.set_shader_input(key, value)
 
 
 _TEX_CACHE: dict = {}
@@ -460,12 +426,7 @@ class Chess3D:
         far corner and raised, slightly overlapping the one
         below, like the reference layout.
         """
-        level, rank, file = pos
-        return Vec3(
-            file - 3.5 + level * BOARD_DX,
-            level * LEVEL_GAP,
-            rank - 3.5 + level * BOARD_DZ,
-        )
+        return Vec3(*layout_world(pos))
 
     def _square_world(self, pos: tuple[int, int, int]) -> Vec3:
         world = self._world(pos)
@@ -528,11 +489,8 @@ class Chess3D:
                         texture=_asset('squares', f'{name}_{variant}.png'),
                         shader=studio_shader,
                     )
-                    square.set_shader_input('gloss', 90.0)
-                    square.set_shader_input('spec_amount', 0.40)
-                    square.set_shader_input('reflectivity', 0.34 if name == 'dark' else 0.16)
-                    square.set_shader_input('rim_amount', 0.0)
-                    square.set_shader_input('exposure', 1.40 if name == 'light' else 1.30)
+                    for key, value in square_material(name == 'dark').items():
+                        square.set_shader_input(key, value)
                     square.square = pos
                     square.base_color = color.white
                     self.squares[pos] = square
@@ -584,11 +542,8 @@ class Chess3D:
         part = Entity(parent=self.boards, color=color.rgb32(*BRASS_RGB), **kwargs)
         part.shader = studio_shader
         part.texture = _white_texture()
-        part.set_shader_input('gloss', 70.0)
-        part.set_shader_input('spec_amount', 0.9)
-        part.set_shader_input('reflectivity', 0.55)
-        part.set_shader_input('rim_amount', 0.35)
-        part.set_shader_input('metal', 1.0)
+        for key, value in BRASS_MATERIAL.items():
+            part.set_shader_input(key, value)
         return part
 
     def _build_board_frame(self, level: int) -> None:
@@ -609,11 +564,8 @@ class Chess3D:
             shader=studio_shader,
         )
         slab.texture_scale = (2, 1)
-        slab.set_shader_input('gloss', 40.0)
-        slab.set_shader_input('spec_amount', 0.25)
-        slab.set_shader_input('reflectivity', 0.12)
-        slab.set_shader_input('rim_amount', 0.25)
-        slab.set_shader_input('exposure', 1.15)
+        for key, value in SLAB_MATERIAL.items():
+            slab.set_shader_input(key, value)
 
         # Pool of warm board-coloured light on the deck, directly beneath the board.
         _glow(
@@ -699,7 +651,7 @@ class Chess3D:
     def _make_piece_entity(self, piece: Piece) -> Entity:
         # Knights and cannons turn three-quarter to the camera so their
         # profiles read clearly; everything else faces straight ahead.
-        profile_yaw = {PieceType.KNIGHT: -45.0, PieceType.CANNON: -45.0}.get(piece.type, 0.0)
+        profile_yaw = PROFILE_YAW.get(piece.type, 0.0)
         root = Entity(
             parent=self.boards,
             position=self._piece_world(piece.pos),
@@ -1961,11 +1913,11 @@ class Chess3D:
     def _marker_color(self, piece: Piece, target: tuple):
         """Green: empty square on the same board; gold: level change;
         red: capture."""
-        if target in self.game.grid:
-            return CAPTURE_MARKER
-        if target[0] != piece.pos[0]:
-            return LEVEL_MARKER
-        return MOVE_MARKER
+        return {
+            'capture': CAPTURE_MARKER,
+            'level': LEVEL_MARKER,
+            'move': MOVE_MARKER,
+        }[marker_kind(self.game, piece, target)]
 
     def _try_move(self, target: tuple) -> None:
         if self.selected is None:
@@ -1995,21 +1947,7 @@ class Chess3D:
         cross = move.to[0] != move.frm[0]
         self.game.apply_move(move, promotion=promotion)
         self._sync()
-        state = self.game.state
-        if state is GameState.DRAW:
-            event = 'draw'
-        elif state is not GameState.PLAYING:
-            event = 'win'
-        elif self.game.in_check:
-            event = 'check'
-        elif move.kind is MoveKind.PROMOTION:
-            event = 'promote'
-        elif move.kind is MoveKind.CASTLE:
-            event = 'castle'
-        elif capture:
-            event = 'capture'
-        else:
-            event = 'move_cross' if cross else 'move'
+        event = move_event(self.game, move, capture, cross)
         self.sound.play(event)
         if self.tutorial is not None:
             self._tut_after_move(move)
@@ -2210,20 +2148,13 @@ class Chess3D:
 
     def _status_string(self) -> str:
         game = self.game
-        if game.state is GameState.WHITE_WINS:
-            return f'White wins - {game.state_reason}!'
-        if game.state is GameState.BLACK_WINS:
-            return f'Black wins - {game.state_reason}!'
-        if game.state is GameState.DRAW:
-            return f'Draw - {game.state_reason}.'
-        side = 'White' if game.to_move is Color.WHITE else 'Black'
-        if self.tutorial is not None:
-            return f'Tutorial {self.tutorial + 1}/{len(TUTORIAL_LESSONS)}'
-        if self._cpu_busy:
-            return f'{side} (computer) is thinking...'
-        if game.in_check:
-            return f'{side} to move - CHECK!'
-        return f'{side} to move'
+        if game.state is GameState.PLAYING:
+            side = 'White' if game.to_move is Color.WHITE else 'Black'
+            if self.tutorial is not None:
+                return f'Tutorial {self.tutorial + 1}/{len(TUTORIAL_LESSONS)}'
+            if self._cpu_busy:
+                return f'{side} (computer) is thinking...'
+        return status_string(game)
 
     # ----------------------------------------------------------------- update
 
@@ -2280,39 +2211,17 @@ class Chess3D:
             d = pos - self._mmb_last
             self._mmb_last = pos
             if d.length() > 0:
-                yaw = radians(self.cam_yaw)
-                right = Vec3(-cos(yaw), 0, sin(yaw))  # screen-right on the ground
-                fwd = Vec3(-sin(yaw), 0, -cos(yaw))  # screen-up on the ground
-                scale = self.cam_dist * 0.4
-                self.cam_target = self.cam_target - right * d.x * scale - fwd * d.y * scale
-                lim = 6.0 + 0.14 * self.cam_dist  # tighter when zoomed in
-                self.cam_target.x = min(
-                    CAM_CENTER.x + lim, max(CAM_CENTER.x - lim, self.cam_target.x)
-                )
-                self.cam_target.z = min(
-                    CAM_CENTER.z + lim, max(CAM_CENTER.z - lim, self.cam_target.z)
+                self.cam_target = Vec3(
+                    *pan_target(tuple(self.cam_target), self.cam_yaw, self.cam_dist, d.x, d.y)
                 )
                 self._apply_camera()
 
     def _apply_camera(self) -> None:
         """Place the camera from the orbit state (reset: the reference view)."""
-        # Keep the whole three-board stack in view at any window shape: the
-        # lens is at least HORIZONTAL_FOV wide and at least VERTICAL_FOV tall.
-        aspect = window.aspect_ratio
-        t_h = tan(radians(HORIZONTAL_FOV) / 2)
-        t_v = tan(radians(VERTICAL_FOV) / 2)
-        camera.fov = degrees(2 * atan(max(t_h, t_v * aspect)))
-        yaw = radians(self.cam_yaw)
-        pitch = radians(self.cam_pitch)
-        offset = (
-            Vec3(
-                sin(yaw) * cos(pitch),
-                sin(pitch),
-                cos(yaw) * cos(pitch),
-            )
-            * self.cam_dist
+        position, camera.fov = camera_pose(
+            self.cam_yaw, self.cam_pitch, self.cam_dist, tuple(self.cam_target), window.aspect_ratio
         )
-        camera.position = self.cam_target + offset
+        camera.position = Vec3(*position)
         # Aim straight at the target with no roll (look_at leaves the horizon
         # tilted by several degrees); this matches the browser build's view.
         camera.rotation = (self.cam_pitch, self.cam_yaw - 180.0, 0)

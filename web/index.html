@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>3Dc · Promenade 3D Chess</title>
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+    { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" } }
+  </script>
+</head>
+<body>
+  <canvas id="view"></canvas>
+
+  <div id="hud" hidden>
+    <header id="top">
+      <svg id="logo" viewBox="0 0 64 48" aria-hidden="true"></svg>
+      <div id="status"><i id="turn-dot"></i><span id="status-text"></span></div>
+      <h1>PROMENADE&nbsp; // &nbsp;DEEP SPACE 9 &nbsp;·&nbsp; THREE-DIMENSIONAL CHESS</h1>
+    </header>
+
+    <aside id="minimaps" aria-label="Board minimaps"></aside>
+
+    <aside id="right">
+      <section id="card" class="panel">
+        <div id="card-head">
+          <img id="card-preview" alt="" hidden>
+          <div>
+            <div id="card-title"></div>
+            <div id="card-side"></div>
+          </div>
+        </div>
+        <p id="card-role"></p>
+        <ul id="card-moves"></ul>
+        <p id="card-reach"></p>
+        <p id="card-hint"></p>
+        <button id="card-more" class="btn"></button>
+      </section>
+      <section id="legend" class="panel">
+        <div><i style="--c:var(--halo)"></i>Selected piece</div>
+        <div><i style="--c:var(--move)"></i>Valid move</div>
+        <div><i style="--c:var(--level)"></i>Other board</div>
+        <div><i style="--c:var(--capture)"></i>Capture</div>
+      </section>
+    </aside>
+
+    <footer id="bottom">
+      <nav class="bar">
+        <button id="btn-new" class="btn" data-icon="refresh">New Game</button>
+        <button id="btn-undo" class="btn" data-icon="undo">Undo</button>
+        <button id="btn-settings" class="btn" data-icon="gear">Settings</button>
+      </nav>
+      <nav class="bar">
+        <button id="btn-help" class="btn" data-icon="help">Help</button>
+        <button id="btn-fullscreen" class="btn" data-icon="full">Fullscreen</button>
+      </nav>
+    </footer>
+  </div>
+
+  <div id="promo" class="modal" hidden>
+    <div class="panel dialog narrow">
+      <h2>Promote the pawn to:</h2>
+      <div id="promo-buttons" class="grid4"></div>
+    </div>
+  </div>
+
+  <div id="settings" class="modal" hidden>
+    <div class="panel dialog narrow">
+      <h2>Settings</h2>
+      <div id="settings-rows"></div>
+      <div class="actions"><button id="settings-close" class="btn">Close</button></div>
+    </div>
+  </div>
+
+  <div id="help" class="modal" hidden>
+    <div class="panel dialog wide">
+      <h2>3Dc Chess - Help</h2>
+      <p class="sub">New here? Close this and just play - White moves first. Reopen with H.</p>
+      <div class="help-layout">
+        <nav id="help-nav"></nav>
+        <article id="help-body"></article>
+      </div>
+      <div class="actions">
+        <button id="help-prev" class="btn">Previous</button>
+        <button id="help-next" class="btn">Next &gt;</button>
+        <button id="help-close" class="btn">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="lesson" class="modal" hidden>
+    <div class="panel dialog wide">
+      <div class="lesson-head">
+        <img id="lesson-preview" alt="">
+        <div>
+          <h2 id="lesson-title"></h2>
+          <p id="lesson-role"></p>
+          <p id="lesson-meta"></p>
+        </div>
+      </div>
+      <div id="lesson-tabs" class="tabs"></div>
+      <article id="lesson-body"></article>
+      <div class="actions">
+        <button id="lesson-prev" class="btn">&lt; Prev piece</button>
+        <button id="lesson-next" class="btn">Next piece &gt;</button>
+        <button id="lesson-back" class="btn">Back to help</button>
+        <button id="lesson-close" class="btn">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="splash">
+    <img src="assets/icon.svg" alt="" width="72" height="72">
+    <h1>3Dc <small>Promenade 3D Chess</small></h1>
+    <p id="splash-msg">Loading…</p>
+    <progress id="splash-bar" max="100" value="0"></progress>
+    <button id="splash-go" class="btn" hidden>Enter the Promenade</button>
+    <p id="splash-err" hidden></p>
+  </div>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>

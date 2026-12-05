@@ -60,6 +60,24 @@ Nothing gets in the way of starting a game; the help is there when you want it.
   "which boards" claim consistent with the rules engine.
 
 
+## Play in a web browser (WebAssembly)
+
+```
+python tools/build_web.py --serve      # then open http://localhost:8000
+```
+
+The browser build runs the game's own Python in [Pyodide](https://pyodide.org)
+(CPython compiled to WebAssembly) and draws with Three.js.  These modules run
+**unchanged** in the browser: `engine` (rules), `guide` (all help/lesson text),
+`pieces3d` (the piece models), `shaders` (the lighting GLSL), `sound`
+(`SoundBank` and the shuffled/crossfading `Ambience` playlist), plus the new
+shared `layout` (scene numbers, palette, camera maths), `controller`
+(click-to-move logic) and `web` (the bridge).  Ursina and Panda3D cannot run
+in a browser, so the page ships a tiny headless `ursina` stand-in
+(`web/py_shim`, verified against the real engine by
+`tools/check_web_geometry.py`).  Output is static files in `web/dist/`; Pyodide
+and Three.js load from a CDN.  Audio needs a click first (the splash button).
+
 ## Sound
 
 Short sound effects come from `assets/sounds/bajoran/` (one WAV per event, see

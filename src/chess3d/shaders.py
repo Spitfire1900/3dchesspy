@@ -22,9 +22,7 @@ from ursina.shader import Shader
 from ursina.vec2 import Vec2
 from ursina.vec3 import Vec3
 
-# Light rig, in world space (unit vectors pointing TOWARDS the light).
-KEY_DIR = (-0.55, 0.78, -0.30)  # warm lantern light
-FILL_DIR = (0.80, 0.35, -0.45)  # faint wormhole-blue spill
+from chess3d.layout import FILL_DIR, KEY_DIR  # light rig (shared with the browser build)
 
 _VERTEX = """
 #version 140
