@@ -2,12 +2,13 @@
 
 Run headless (from the project root):
 
-    xvfb-run -a -s "-screen 0 800x800x24" poetry run python tools/gen_previews.py
+    xvfb-run -a -s "-screen 0 1000x1300x24" poetry run python tools/gen_previews.py
 
 Each of the 11 piece types is rendered per colour with the in-game studio
 shader, once on black and once on white; the two frames give an exact alpha
 channel (difference matting), so the cards and minimaps get clean cut-outs.
-Output: ``assets/previews/<type>_<colour>.png`` (192x240, RGBA).
+Output: ``assets/previews/<type>_<colour>.png`` (192x240, RGBA) and large
+``docs/pieces_A/<type>_<colour>.png`` (480x600).
 """
 
 from __future__ import annotations
@@ -28,11 +29,12 @@ from chess3d.shaders import set_camera_position  # noqa: E402
 
 RAW = ROOT / 'build' / 'preview_raw'
 OUT = ROOT / 'assets' / 'previews'
+BIG = ROOT / 'docs' / 'pieces_A'  # large 480x600 cut-outs of the same renders
 RAW.mkdir(parents=True, exist_ok=True)
 OUT.mkdir(parents=True, exist_ok=True)
 
 JOBS = [(t, c) for t in PIECE_HEIGHT for c in (Color.WHITE, Color.BLACK)]
-SIZE = (480, 600)
+SIZE = (960, 1200)  # rendered at 2x, then downsampled
 # Knight / cannon / galley read best side-on; the rest from a three-quarter view.
 YAW = {PieceType.KNIGHT: -90, PieceType.CANNON: -75, PieceType.GALLEY: -60}
 
@@ -68,6 +70,8 @@ def matte(black: Path, white: Path, dest: Path) -> None:
     card = Image.new('RGBA', (card_w, card_h), (0, 0, 0, 0))
     card.paste(out, ((card_w - w_) // 2, card_h - h_ - pad), out)
     card.resize((192, 240), Image.LANCZOS).save(dest)
+    BIG.mkdir(parents=True, exist_ok=True)
+    card.resize((480, 600), Image.LANCZOS).save(BIG / dest.name)
 
 
 def main() -> None:

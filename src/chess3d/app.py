@@ -193,18 +193,35 @@ def _soft(entity: Entity, order: int = 10) -> Entity:
 
 
 def apply_piece_material(root: Entity, white: bool) -> None:
-    """Give every part of a piece the bone-gold ivory (white) or aubergine lacquer (black) look."""
+    """Bajoran-temple look: carved alabaster (white) or indigo obsidian (black) stone,
+    hammered-metal trim and emissive Orb glow, chosen per part by its ``mat`` tag."""
     for child in root.children:
         if getattr(child, 'is_pick', False):
             continue
         if child.texture is None:  # lathe meshes: an unbound sampler reads black
             child.texture = _white_texture()
         child.shader = studio_shader
-        child.set_shader_input('gloss', 55.0 if white else 200.0)
-        child.set_shader_input('spec_amount', 0.5 if white else 1.6)
-        child.set_shader_input('reflectivity', 0.15 if white else 0.30)
-        child.set_shader_input('rim_amount', 0.30 if white else 0.65)
-        child.set_shader_input('exposure', 1.0 if white else 0.95)
+        mat = getattr(child, 'mat', 'body')
+        if mat == 'glow':
+            child.set_shader_input('gloss', 120.0)
+            child.set_shader_input('spec_amount', 0.8)
+            child.set_shader_input('reflectivity', 0.2)
+            child.set_shader_input('rim_amount', 0.2)
+            child.set_shader_input('emission', 0.8)
+            child.set_shader_input('exposure', 1.1)
+        elif mat == 'metal':
+            child.set_shader_input('gloss', 90.0)
+            child.set_shader_input('spec_amount', 1.3)
+            child.set_shader_input('reflectivity', 0.5)
+            child.set_shader_input('rim_amount', 0.35)
+            child.set_shader_input('metal', 1.0)
+            child.set_shader_input('exposure', 1.0)
+        else:
+            child.set_shader_input('gloss', 45.0 if white else 150.0)
+            child.set_shader_input('spec_amount', 0.35 if white else 1.3)
+            child.set_shader_input('reflectivity', 0.12 if white else 0.2)
+            child.set_shader_input('rim_amount', 0.25 if white else 0.3)
+            child.set_shader_input('exposure', 1.0 if white else 1.05)
 
 
 _TEX_CACHE: dict = {}
