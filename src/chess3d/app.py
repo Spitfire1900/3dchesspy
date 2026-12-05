@@ -326,6 +326,8 @@ class Chess3D:
         self.pending_promotion: Move | None = None
         self.piece_entities: dict[int, Entity] = {}
         self._pulse = 0.0
+        self._cycle_spot: Vec2 | None = None
+        self._cycle_info: tuple[int, int] | None = None
 
         self._build_scene()
         self._build_ui()
@@ -833,6 +835,14 @@ class Chess3D:
             scale=0.8,
             color=TEXT_DIM,
         )
+        self.card_hint = Text(
+            parent=card,
+            text='',
+            origin=(-0.5, 0.5),
+            position=(-0.135, 0.108),
+            scale=0.62,
+            color=color.rgb32(120, 200, 255),
+        )
         self.card_preview_frame = Entity(  # thin frame around the preview
             parent=card,
             model='quad',
@@ -1012,11 +1022,17 @@ class Chess3D:
             self._select(piece)
 
     def _build_help(self) -> None:
-        self.help_panel = self._panel(Vec2(0, 0), (0.9, 0.46), alpha=240)
+        self.help_panel = self._panel(Vec2(0, 0), (0.9, 0.58), alpha=240)
         lines = (
             ('3Dc Chess - Help', TEXT_MAIN, 1.3),
             ('Left-click one of your pieces, then a highlighted square.', TEXT_DIM, 0.85),
             ('Blue: selected   Green: move   Gold: other board   Red: capture', TEXT_MAIN, 0.85),
+            ('Piece hidden behind another? Click the same spot again to cycle.', TEXT_DIM, 0.85),
+            (
+                'Right-click a glowing target to move through a piece in front of it.',
+                TEXT_DIM,
+                0.85,
+            ),
             ('Win by checkmating the enemy king or capturing both princes.', TEXT_DIM, 0.85),
             ('The Y board plays standard chess; X and Z add the extra nobility:', TEXT_DIM, 0.85),
             (
@@ -1030,7 +1046,7 @@ class Chess3D:
                 parent=self.help_panel,
                 text=line,
                 origin=(0, 0.5),
-                position=(0, 0.16 - i * 0.05),
+                position=(0, 0.22 - i * 0.05),
                 scale=scale,
                 color=col,
             )
@@ -1039,7 +1055,7 @@ class Chess3D:
             text='Close',
             color=color.rgba32(24, 40, 80, 255),
             scale=(0.2, 0.05),
-            position=(0, -0.17),
+            position=(0, -0.235),
         )
         close.text_entity.color = TEXT_MAIN
         close.on_click = self._toggle_help
@@ -1108,6 +1124,44 @@ class Chess3D:
                     best, best_d = target, d
         return best
 
+    def _own_pieces_under_cursor(self) -> list[Piece]:
+        """Your pieces whose colliders lie along the mouse ray, nearest first."""
+        seen: set[int] = set()
+        found: list[Piece] = []
+        for hit in mouse.collisions:
+            entity = hit.entity
+            piece = getattr(entity, 'piece', None)
+            if piece is None and getattr(entity, 'square', None) is not None:
+                piece = self.game.grid.get(entity.square)
+            if piece is None or id(piece) in seen:
+                continue
+            seen.add(id(piece))
+            if piece.color is self.game.to_move:
+                found.append(piece)
+        return found
+
+    def _select_with_cycling(self, piece: Piece) -> None:
+        """Select ``piece``; clicking the same spot again steps to the next of your
+        pieces behind it along the line of sight, so occluded pieces stay reachable."""
+        stack = self._own_pieces_under_cursor()
+        spot = Vec2(mouse.position[0], mouse.position[1])
+        info = None
+        if len(stack) > 1 and stack[0] is piece:
+            again = (
+                self._cycle_spot is not None
+                and (spot - self._cycle_spot).length() < 0.012
+                and self.selected in stack
+            )
+            if again:
+                piece = stack[(stack.index(self.selected) + 1) % len(stack)]
+            self._cycle_spot = spot
+            info = (stack.index(piece) + 1, len(stack))
+        else:
+            self._cycle_spot = None
+        self._select(piece)
+        self._cycle_info = info
+        self._update_piece_card()
+
     def _handle_click(self, hovered, through: bool = False) -> None:
         if (
             self.pending_promotion is not None
@@ -1142,7 +1196,7 @@ class Chess3D:
             piece = self.game.grid.get(square)
         if piece is not None:
             if piece.color is self.game.to_move:
-                self._select(piece)
+                self._select_with_cycling(piece)
             elif self.selected is not None:
                 self._try_move(piece.pos)
             return
@@ -1311,6 +1365,7 @@ class Chess3D:
             self.card_title.text = 'Click a piece'
             self.card_title.color = TEXT_MAIN
             self.card_side.text = ''
+            self.card_hint.text = ''
             self.card_preview.enabled = False
             self.card_preview_frame.enabled = False
             for line in self.card_moves:
@@ -1321,6 +1376,11 @@ class Chess3D:
         self.card_title.text = PIECE_NAMES[piece.type]
         self.card_title.color = color.rgb32(244, 216, 162) if white else color.rgb32(120, 135, 160)
         self.card_side.text = 'White piece' if white else 'Black piece'
+        if self._cycle_info is not None:
+            index, total = self._cycle_info
+            self.card_hint.text = f'Click again: next piece behind ({index}/{total})'
+        else:
+            self.card_hint.text = ''
         self.card_preview.texture = _asset('previews', f'{piece.type.value}_{side}.png')
         self.card_preview.enabled = True
         self.card_preview_frame.enabled = True
