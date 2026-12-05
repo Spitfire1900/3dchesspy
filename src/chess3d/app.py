@@ -667,9 +667,16 @@ class Chess3D:
             parent=camera.ui,
             text='',
             origin=(-0.5, 0.5),
-            position=Vec2(left.x + 0.19, 0.393),
-            scale=0.9,
+            position=Vec2(left.x + 0.215, 0.393),
+            scale=1.0,
             color=TEXT_MAIN,
+        )
+        self.turn_dot = Entity(  # side-to-move chip beside the status line
+            parent=camera.ui,
+            model='circle',
+            position=Vec2(left.x + 0.198, 0.382),
+            scale=0.016,
+            color=color.rgb32(244, 236, 214),
         )
 
         self._build_minimaps()
@@ -907,8 +914,8 @@ class Chess3D:
                 parent=card,
                 text='',
                 origin=(-0.5, 0.5),
-                position=(-0.135, -0.109 - i * 0.020),
-                scale=0.6,
+                position=(-0.135, -0.109 - i * 0.022),
+                scale=0.7,
                 color=TEXT_MAIN,
             )
             for i in range(3)
@@ -1388,6 +1395,20 @@ class Chess3D:
         self._update_piece_card()
         self._update_minimaps()
         self.status_text.text = self._status_string()
+        over = self.game.state is not GameState.PLAYING
+        check = not over and self.game.in_check
+        self.status_text.color = (
+            color.rgb32(255, 120, 110)
+            if check
+            else color.rgb32(244, 216, 162)
+            if over
+            else TEXT_MAIN
+        )
+        self.turn_dot.enabled = not over
+        white_turn = self.game.to_move is Color.WHITE
+        self.turn_dot.color = (
+            color.rgb32(244, 236, 214) if white_turn else color.rgb32(60, 76, 110)
+        )
 
     def _piece_entity_pairs(self):
         for piece in self.game.pieces:
