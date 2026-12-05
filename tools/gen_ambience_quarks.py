@@ -1,8 +1,9 @@
 """Generate the 'quarks' ambience pack (Quark's Play Space) into assets/music/quarks/.
 
 One ~300 s mono 22050 Hz 16-bit loop: slow alien lounge music (84 BPM, A dorian-ish) mixed
-with a gaming-floor environment (crowd babble, glass and latinum clinks, dabo wheel ticks,
-a distant till, muffled laughter swells, ship hum). Everything is synthesised from scratch
+with a gaming-floor environment (soft room air, a very light distant murmur, rare laughter,
+glass and latinum clinks, dabo wheel ticks, a distant till, table taps, chip stacks, ship hum).
+Everything is synthesised from scratch
 with numpy (FM, additive, Karplus-Strong, filtered noise, delay, convolution reverb) and is
 deterministic (fixed seeds). Needs numpy (tooling only, not a runtime dependency).
 
@@ -32,6 +33,9 @@ OUT = ROOT / 'assets' / 'music' / 'quarks' / 'ambience.wav'
 PREVIEW = ROOT / 'docs' / 'ambience_preview_quarks.wav'
 PEAK_DB = -6.0
 TARGET_RMS_DB = -24.0
+LAUGH_COUNT = 4  # was 12
+MURMUR_GAIN = 0.12  # was 0.42 (about -11 dB)
+LAUGH_GAIN = 0.2
 SWING = 0.07  # beats the off-eighths are delayed by
 
 # (start bar, name) -- arrangement
@@ -520,7 +524,19 @@ def render_env(music_rms: float) -> dict[str, np.ndarray]:
     hum = hum / rms(hum) * 0.06 + air * 0.05 / rms(air)
     hum *= 1 + 0.1 * smooth_noise(rng, N, 0.05)
 
-    # crowd murmur: seven babbling 'voices', no words (random vowels, random syllables)
+    # non-vocal room bed: soft pink-ish air, slowly breathing (steady noise, no voice-like
+    # modulation), plus a darker low-mid wash for the bar-room body
+    n0 = rng.standard_normal(N)
+    bed = lowpass(highpass(n0, 200, 2.0), 2400, 2.0)
+    fr = np.fft.rfftfreq(N, 1 / SR)
+    pink = np.fft.irfft(np.fft.rfft(bed) / np.sqrt(np.maximum(fr, 200.0) / 200.0), N)
+    pink = pink / rms(pink)
+    wash = lowpass(highpass(rng.standard_normal(N), 90), 420, 2.0)
+    wash = wash / rms(wash)
+    room_air = (pink + 0.5 * wash) * (1 + 0.12 * smooth_noise(rng, N, 0.04))
+    room_air = room_air / rms(room_air)
+
+    # distant crowd murmur: six diffuse babbling 'voices', no words, very quiet
     vowels = [
         (730, 1090, 2440),
         (270, 2290, 3010),
@@ -530,7 +546,7 @@ def render_env(music_rms: float) -> dict[str, np.ndarray]:
         (660, 1720, 2410),
     ]
     murmur = np.zeros(N)
-    for _ in range(7):
+    for _ in range(6):
         f0 = rng.uniform(95, 235)
         vib = 1 + 0.06 * smooth_noise(rng, N, 0.6) * 0.5 + 0.02 * smooth_noise(rng, N, 5)
         ph = np.cumsum(f0 * vib) / SR
@@ -544,17 +560,18 @@ def render_env(music_rms: float) -> dict[str, np.ndarray]:
         yb = np.fft.irfft(spec * formant_mask(fr, vowels[vb]), N)
         mix = 0.5 + 0.5 * np.tanh(1.5 * smooth_noise(rng, N, 2.5))
         voice = ya * (1 - mix) + yb * mix
-        z = smooth_noise(rng, N, rng.uniform(2.0, 4.5))
-        env = np.exp(1.1 * z)
+        z = smooth_noise(rng, N, rng.uniform(0.7, 1.4))
+        env = np.exp(0.5 * z)
         env *= 1 + 0.0
         voice = voice / rms(voice) * env / np.sqrt(np.mean(env * env))
         murmur += voice * np.exp(0.5 * smooth_noise(rng, N, 0.05))  # slow comings and goings
-    murmur = lowpass(murmur, 3200, 2.0)
+    murmur = lowpass(murmur, 1800, 3.0)
     murmur = highpass(murmur, 120)
     murmur *= 1 + 0.2 * smooth_noise(rng, N, 0.04)
     murmur = murmur / rms(murmur)
 
     ev = np.zeros(N + TAIL)
+    laugh = np.zeros(N + TAIL)
     room = np.zeros(N + TAIL)  # events that get extra reverb (distant)
     r = np.random.default_rng(4000)
 
@@ -647,8 +664,37 @@ def render_env(music_rms: float) -> dict[str, np.ndarray]:
         if r.random() < 0.5:
             put(room, t0 + 0.28 * SR, till(0.3))
 
-    # muffled laughter-like swells (formant 'a' with syllabic bursts, no words)
-    for _ in range(12):
+    # extra bar-room life: table taps and clay chip stacks
+    def tap(vel: float) -> np.ndarray:
+        n = int(0.12 * SR)
+        tm = tt(n)
+        f = r.uniform(180, 340)
+        y = np.sin(2 * np.pi * f * tm) * np.exp(-tm * 55)
+        y += 0.25 * np.diff(r.standard_normal(n + 1)) * np.exp(-tm * 300)
+        return y * vel
+
+    def chip(vel: float) -> np.ndarray:
+        n = int(0.1 * SR)
+        tm = tt(n)
+        f = r.uniform(1100, 1800)
+        y = np.sin(2 * np.pi * f * tm) * np.exp(-tm * 90)
+        y += 0.5 * np.sin(2 * np.pi * f * 1.9 * tm) * np.exp(-tm * 130)
+        y += 0.3 * np.diff(r.standard_normal(n + 1)) * np.exp(-tm * 350)
+        return y * vel
+
+    for _ in range(34):
+        t0 = r.uniform(0, N)
+        for k in range(int(r.integers(1, 4))):
+            put(ev, t0 + k * r.uniform(0.15, 0.35) * SR, tap(r.uniform(0.2, 0.45)))
+    for _ in range(22):
+        t0 = r.uniform(0, N)
+        for k in range(int(r.integers(3, 7))):
+            put(ev, t0 + k * r.uniform(0.05, 0.1) * SR, chip(r.uniform(0.25, 0.5) * (1 + 0.1 * k)))
+    for _ in range(30):  # a few extra glass clinks
+        put(ev, r.uniform(0, N), clink(r.uniform(2300, 4400), r.uniform(0.3, 0.6)))
+
+    # rare, soft, distant laughter-like swells (formant 'a' with syllabic bursts, no words)
+    for _ in range(LAUGH_COUNT):
         dur = r.uniform(1.0, 2.2)
         n = int(dur * SR)
         tm = tt(n)
@@ -662,8 +708,8 @@ def render_env(music_rms: float) -> dict[str, np.ndarray]:
         rate = r.uniform(4.5, 6.5)
         syl = np.abs(np.sin(np.pi * rate * tm)) ** 1.5
         swell = np.sin(np.pi * tm / dur) ** 2 * np.exp(-tm / (dur * 0.8))
-        y = lowpass(src * syl * swell, 2000, 2)
-        put(room, r.uniform(0, N), y / np.abs(y).max() * r.uniform(0.35, 0.6))
+        y = lowpass(src * syl * swell, 1400, 3)
+        put(laugh, r.uniform(0, N), y / np.abs(y).max() * r.uniform(0.8, 1.0))
 
     ev = fold(ev)
     room = fold(room)
@@ -671,7 +717,9 @@ def render_env(music_rms: float) -> dict[str, np.ndarray]:
     ev_rev = circ_reverb(ev, reverb_ir(0.8, 31, 3500))
     events = ev * 0.8 + 0.35 * ev_rev + room_wet
     events = highpass(events, 150)
-    return {'hum': hum, 'murmur': murmur, 'events': events}
+    laugh = fold(laugh)
+    laugh = circ_reverb(laugh, reverb_ir(1.6, 41)) * 0.8 + 0.4 * laugh
+    return {'hum': hum, 'room_bed': room_air, 'murmur': murmur, 'laugh': laugh, 'events': events}
 
 
 # ---------------------------------------------------------------- output
@@ -732,11 +780,13 @@ def main() -> None:
     music /= m_rms  # bed RMS = 1.0
     print('environment...')
     env = render_env(1.0)
-    murmur = env['murmur'] * 0.42
+    room_bed = env['room_bed'] * 0.3
     hum = env['hum'] / rms(env['hum']) * 0.16
     events = env['events']
     events = events / np.abs(events).max() * 1.35  # loudest event ~ +2.6 dB over bed RMS
-    mix = music + murmur + hum + events
+    murmur = env['murmur'] * MURMUR_GAIN
+    laugh = env['laugh'] / np.abs(env['laugh']).max() * LAUGH_GAIN
+    mix = music + room_bed + hum + events + murmur + laugh
     mix -= mix.mean()
     mix = highpass(mix, 30.0, 2.0)
     g = 10 ** (TARGET_RMS_DB / 20) / rms(mix)
@@ -748,6 +798,8 @@ def main() -> None:
     y = y * (peak / np.abs(y).max())
     y -= y.mean()
     y = np.clip(y, -peak * 1.001, peak * 1.001)
+    print(f'  murmur RMS vs bed RMS: {db(rms(murmur)):+.1f} dB (was {db(0.42):+.1f})')
+    print(f'  laughter peak vs bed RMS: {db(LAUGH_GAIN):+.1f} dB, {LAUGH_COUNT} swells (was 12)')
     ev_peak_rel = db(np.abs(events * g).max() / (rms(music) * g))
     write_wav(OUT, y)
     pv = make_preview(y)

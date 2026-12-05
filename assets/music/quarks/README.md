@@ -8,13 +8,16 @@ Select with `CHESS3D_AMBIENCE_PACK=quarks`. A 60 s excerpt is in `docs/ambience_
 Key: A dorian-ish (Am9, Fmaj7, Dm9, E7sus4; second progression Dm9, Am9, Fmaj7, G6).
 Voices: sine/harmonic bass, FM electric piano, inharmonic vibraphone, Karplus-Strong plucks,
 detuned additive pad, brushed noise percussion with a soft sine kick, dotted-eighth delay + room reverb.
-Environment (seeded random times): seven-voice formant babble (no words), glass/bottle clinks,
-latinum coin clicks and bouncing drops, dabo-wheel ticks that slow to a stop (9 spins), a distant
-till ring, muffled laughter-like swells, and a 55 Hz ship hum with a faint ventilation hiss.
+Environment (seeded random times, all unobtrusive): a soft non-vocal room bed (pink-ish air plus a
+dark low-mid wash, slowly breathing), a *very* light distant murmur (six diffuse, heavily filtered
+babble voices, no words, about 11 dB quieter than in the first version), only 4 rare soft distant
+laughter-like swells in the whole loop, glass/bottle clinks, latinum coin clicks and bouncing drops,
+table taps, clay chip stacks, dabo-wheel ticks that slow to a stop (9 spins), a distant till ring,
+and a 55 Hz ship hum with faint ventilation. Room reverb tails sit under all of it.
 
 | Time | Bars | Section | Content |
 |---|---|---|---|
-| 0:00-0:34 | 0-12 | Intro | Pad, crowd and hum; sparse vibraphone bells; bass enters at bar 8 |
+| 0:00-0:34 | 0-12 | Intro | Pad, room bed and hum; sparse vibraphone bells; bass enters at bar 8 |
 | 0:34-1:31 | 12-32 | Groove | Brushes + kick, walking bass, swung EP comping, occasional vibes |
 | 1:31-2:06 | 32-44 | Sparse breakdown | Pad, Karplus-Strong arpeggios, hat ticks only, long bass notes |
 | 2:06-3:14 | 44-68 | Melodic lead | Full groove; vibraphone lead phrases (A A' form) with echo |
@@ -27,6 +30,6 @@ till ring, muffled laughter-like swells, and a 55 Hz ship hum with a faint venti
 Note events render into a buffer with a 10 s tail that is overlap-added into the head; the
 murmur (whole pitch cycles), hum (whole cycles), delays and reverb are circular FFT operations.
 The last bar is Am9, the first bar's chord, so the end flows into the start.
-Measured: step at the seam 0.0083 (0.11 x the 99.9th percentile sample step); RMS in the 1 s
-around the seam -27.3 dBFS, matching the other sparse parts (intro/return, -25 to -27 dBFS);
-whole-file RMS -23.2 dBFS, peak -6.0 dBFS, DC 0.
+Measured: step at the seam 0.0021 (0.04 x the 99.9th percentile sample step); RMS in the 1 s
+around the seam -25.9 dBFS, matching the other sparse parts (intro/return, -24 to -27 dBFS);
+whole-file RMS -22.5 dBFS, peak -6.0 dBFS, DC 0.
