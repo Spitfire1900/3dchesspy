@@ -1950,6 +1950,7 @@ class Chess3D:
 
     def update(self) -> None:
         self._relayout()
+        self.ambience.update(time.dt)
         self._drive_camera()
         if self.selected is not None:
             entity = self.piece_entities.get(id(self.selected))

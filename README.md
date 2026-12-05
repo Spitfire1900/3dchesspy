@@ -50,6 +50,18 @@ Nothing gets in the way of starting a game; the help is there when you want it.
 * All text lives in `src/chess3d/guide.py`, with tests that keep each piece's
   "which boards" claim consistent with the rules engine.
 
+
+## Sound
+
+Short sound effects come from `assets/sounds/bajoran/` (one WAV per event, see
+`src/chess3d/sound.py`). Behind them an ambient playlist cycles through three
+five-minute tracks in `assets/music/` (`quarks`, `shrine`, `nightcycle`): the
+next track is picked at random each time, every track plays once before any
+repeats, the same track never plays twice in a row, and each hand-over is a
+12-second cross-fade. Settings has toggles and volumes for effects and ambient
+music (both on by default). All audio is synthesised by `tools/gen_*`; set
+`CHESS3D_AMBIENCE_PACK=<name>` to loop a single track.
+
 ## The rules (3Dc)
 
 * Three 8x8 boards stacked vertically: **X** (top), **Y** (middle) and **Z**

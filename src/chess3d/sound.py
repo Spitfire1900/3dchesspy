@@ -7,7 +7,9 @@ The pack is chosen by ``DEFAULT_PACK`` or the ``CHESS3D_SOUND_PACK`` env var.
 
 from __future__ import annotations
 
+import math
 import os
+import random
 from pathlib import Path
 
 DEFAULT_PACK = 'bajoran'
@@ -62,49 +64,97 @@ class SoundBank:
         clip.play(start=0)
 
 
-DEFAULT_AMBIENCE = 'bajoran'
+AMBIENCE_PACKS = ('quarks', 'shrine', 'nightcycle')
 AMBIENCE_VOLUMES = (0.15, 0.3, 0.5, 0.75)
+CROSSFADE = 12.0  # seconds over which one track fades into the next
 
 
 class Ambience:
-    """One long, seamlessly looping background track (music plus room tone).
+    """Shuffled playlist of long ambient tracks with seamless crossfades.
 
-    The file lives at ``assets/music/<pack>/ambience.wav`` (about five minutes,
-    so the loop is rarely noticed) and plays beside the sound effects. The pack
-    is chosen by ``DEFAULT_AMBIENCE`` or the ``CHESS3D_AMBIENCE_PACK`` env var.
-    A missing file just means silence.
+    Each pack provides ``assets/music/<pack>/ambience.wav`` (about five minutes of
+    music plus room tone). Tracks are drawn from a shuffled "bag": every pack
+    plays once before any plays again, and the first track of a new round is
+    never the one that just finished. About ``CROSSFADE`` seconds before a
+    track ends the next one starts and the two are cross-faded (equal power).
+    Set ``CHESS3D_AMBIENCE_PACK=<pack>`` to loop a single pack (dev aid).
+    Missing files are skipped; with no files at all the game stays silent.
     """
 
-    def __init__(self, pack: str | None = None) -> None:
-        self.pack = pack or os.environ.get('CHESS3D_AMBIENCE_PACK', DEFAULT_AMBIENCE)
+    def __init__(self, packs=None, loader=None, rng=None) -> None:
+        forced = os.environ.get('CHESS3D_AMBIENCE_PACK')
+        self.packs = tuple(packs or ((forced,) if forced else AMBIENCE_PACKS))
         self.enabled = True
         self.volume = 0.3
-        self._audio = None
+        self.current = None  # pack name now playing
+        self.upcoming = None  # pack name fading in
+        self._loader = loader or self._load_audio
+        self._rng = rng or random.Random()
+        self._clips: dict[str, object] = {}
+        self._bag: list[str] = []
+        self._last: str | None = None
         self._started = False
+        self._elapsed = 0.0  # seconds into the current track
+        self._next_elapsed = 0.0
 
-    def _load(self):
-        if self._audio is None:
-            from ursina import Audio, application
+    @staticmethod
+    def _load_audio(pack: str):
+        from ursina import Audio, application
 
-            rel = Path('assets') / 'music' / self.pack / 'ambience.wav'
-            if (Path(application.asset_folder) / rel).exists():
-                self._audio = Audio(rel.as_posix(), loop=True, autoplay=False, auto_destroy=False)
-        return self._audio
+        rel = Path('assets') / 'music' / pack / 'ambience.wav'
+        if not (Path(application.asset_folder) / rel).exists():
+            return None
+        return Audio(rel.as_posix(), loop=False, autoplay=False, auto_destroy=False)
+
+    def _clip(self, pack: str):
+        if pack not in self._clips:
+            self._clips[pack] = self._loader(pack)
+        return self._clips[pack]
+
+    def _available(self) -> list[str]:
+        return [p for p in self.packs if self._clip(p) is not None]
+
+    def pick_next(self) -> str | None:
+        """Next pack: shuffled bag, never repeating the track that just played."""
+        available = self._available()
+        if not available:
+            return None
+        if len(available) == 1:
+            return available[0]
+        if not self._bag:
+            self._bag = available[:]
+            self._rng.shuffle(self._bag)
+            if self._bag[0] == self._last:  # don't open a new round with a repeat
+                j = self._rng.randrange(1, len(self._bag))
+                self._bag[0], self._bag[j] = self._bag[j], self._bag[0]
+        pack = self._bag.pop(0)
+        self._last = pack
+        return pack
+
+    def _begin(self, pack: str, volume: float) -> None:
+        clip = self._clip(pack)
+        clip.volume = volume
+        clip.play()
 
     def start(self) -> None:
-        audio = self._load()
-        if audio is None or not self.enabled:
+        if not self.enabled:
             return
-        audio.volume = self.volume
-        if self._started:
-            audio.resume()
-        else:
-            audio.play()
-            self._started = True
+        if self._started:  # resume after a pause
+            for pack in (self.current, self.upcoming):
+                if pack is not None:
+                    self._clip(pack).resume()
+            return
+        pack = self.pick_next()
+        if pack is None:
+            return
+        self._started = True
+        self.current = pack
+        self._begin(pack, self.volume)
 
     def stop(self) -> None:
-        if self._audio is not None and self._started:
-            self._audio.pause()
+        for pack in (self.current, self.upcoming):
+            if pack is not None:
+                self._clip(pack).pause()
 
     def set_enabled(self, on: bool) -> None:
         self.enabled = on
@@ -112,5 +162,43 @@ class Ambience:
 
     def set_volume(self, volume: float) -> None:
         self.volume = volume
-        if self._audio is not None:
-            self._audio.volume = volume
+        if self.current is not None and self.upcoming is None:
+            self._clip(self.current).volume = volume
+
+    def update(self, dt: float = 0.0) -> None:
+        """Call every frame: starts the next track near the end and cross-fades.
+
+        Track position is counted from the frame times, not read back from the
+        audio device, so it also works where the clip clock does not advance.
+        """
+        if not self.enabled or self.current is None:
+            return
+        clip = self._clip(self.current)
+        self._elapsed += dt
+        remaining = clip.length - self._elapsed
+        if self.upcoming is None:
+            if remaining > CROSSFADE:
+                return
+            pack = self.pick_next()
+            if pack is None:
+                return
+            if pack == self.current:  # single-pack playlist: just loop it
+                self._begin(pack, self.volume)
+                self._elapsed = 0.0
+                return
+            self.upcoming = pack
+            self._begin(pack, 0.0)
+            self._next_elapsed = 0.0
+            return
+        nxt = self._clip(self.upcoming)
+        self._next_elapsed += dt
+        if remaining <= 0.05:  # old track is done: hand over
+            clip.stop()
+            clip.volume = self.volume
+            nxt.volume = self.volume
+            self.current, self.upcoming = self.upcoming, None
+            self._elapsed = self._next_elapsed
+            return
+        progress = min(1.0, max(0.0, 1.0 - remaining / CROSSFADE))
+        clip.volume = self.volume * math.cos(progress * math.pi / 2)
+        nxt.volume = self.volume * math.sin(progress * math.pi / 2)
