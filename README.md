@@ -11,19 +11,25 @@ window plus one window per board). This remake keeps the exact same rules but
 renders the three boards in a single cinematic 3D scene with click-to-move
 interaction, undo, and an in-window promotion picker.
 
-The camera is **fixed**: it frames the cascading boards from a symmetric
-corner view, moderately close, matching the reference viewport. There is no
-orbiting or zooming; the boards cascade diagonally toward the far corner and
-every board and piece is visible at once.
+The camera is **fixed**: a diagonal corner view that cascades the three
+glass boards from upper-left to lower-right, matching the reference mock-up.
+Every board and every piece is visible at once; there is no orbiting or zooming.
 
-The scene is styled like a glossy dark studio: navy gradient sky, dark
-reflective floor, warm key light with soft shadows plus a cool blue fill,
-marble-textured squares, translucent glass slabs with glowing rims, and
-turned Staunton-style pieces in golden ivory and glossy ebony.
+The scene is a glossy dark studio: navy gradient sky, a dark floor with a
+coloured light pool under each board, marble squares, translucent glass slabs
+with neon rim beams (gold X, blue Y, green Z), and bold turned pieces in
+golden ivory and polished ebony (a horse-head knight, a wheeled cannon, a
+sailing galley...).  Lighting comes from custom GLSL shaders
+(`src/chess3d/shaders.py`: hemispheric ambient, key light, specular, fake
+environment reflection, fresnel rim and glass) with soft stretched contact
+shadows, so it renders identically on every GL driver (no shadow maps).
 
-A HUD surrounds the scene: a title block, one live **minimap panel per
-board** (left), a **piece card** describing the selected piece's movement
-plus a legend (right), and the main controls in the bottom bars.
+A HUD of rounded glass panels surrounds the scene: a title block, one live
+**minimap per board** with tiny piece icons (left), a **piece card** with a
+render of the selected piece and its movement plus a legend (right), and the
+controls in the bottom bars (New Game, Undo, Settings, Help, Quit).  Moves
+glide between squares; the Settings panel toggles move animation, cross-board
+light beams and pulsing highlights.
 
 Clicking a piece shows neon guiding highlights (they breathe gently):
 
@@ -124,7 +130,10 @@ Project layout:
   `marker_ring.png`, and `previews/` (one card render per piece type and
   colour).
 * `tools/gen_previews.py` — regenerates `assets/previews/` headlessly
-  (`xvfb-run -a poetry run python tools/gen_previews.py`, then crop).
+  (`xvfb-run -a -s "-screen 0 800x800x24" poetry run python tools/gen_previews.py`),
+  rendering each piece on black and white to matte a transparent cut-out.
+* `tools/gen_glow.py` — glow / marker / soft-shadow sprites.
+* `tools/piece_gallery.py` — dev aid: renders every piece for a quick look.
 * `tools/gen_textures.py` — regenerates the sky, floor, marble squares,
   marker ring and contact-blob textures.
 
