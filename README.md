@@ -8,18 +8,26 @@ A single-window remake of **3Dc** (the game shipped as the Debian/Ubuntu
 
 The original Xaw program spreads the game across four separate windows (a muster
 window plus one window per board). This remake keeps the exact same rules but
-renders the three boards in a single 3D scene, with click-to-move interaction,
-undo, and an in-window promotion picker.
+renders the three boards in a single cinematic 3D scene with click-to-move
+interaction, undo, and an in-window promotion picker.
 
-The three boards are perfectly aligned in their board axes and staggered only
-in depth by exactly one square: the rear edge of each lower board tucks
-beneath the front edge of the board above it. The default camera looks in from a corner so the highest
-board appears on the left and the lowest on the right, while every board and
-piece remains visible at once.
+The camera is **fixed**: it frames the cascading boards from a symmetric
+corner view, moderately close, matching the reference viewport. There is no
+orbiting or zooming; the boards cascade diagonally toward the far corner and
+every board and piece is visible at once.
+
+The scene is styled like a glossy dark studio: navy gradient sky, dark
+reflective floor, warm key light with soft shadows plus a cool blue fill,
+marble-textured squares, translucent glass slabs with glowing rims, and
+turned Staunton-style pieces in golden ivory and glossy ebony.
+
+A HUD surrounds the scene: a title block, one live **minimap panel per
+board** (left), a **piece card** describing the selected piece's movement
+plus a legend (right), and the main controls in the bottom bars.
 
 Clicking a piece shows neon guiding highlights (they breathe gently):
 
-* **cyan** — the selected piece's square,
+* **blue** — the selected piece's square,
 * **green** — empty destination squares on the same board,
 * **gold** — destinations on another board,
 * **red halo** — capturable pieces.
@@ -77,7 +85,8 @@ poetry run pyinstaller --noconfirm 3dchesspy.spec
 ```
 
 The spec file bundles Ursina and all of Panda3D's runtime-loaded display
-and audio plugin libraries. Smoke-test a build without playing it:
+and audio plugin libraries, plus the game's own `assets/` textures (sky
+gradient, marble squares, floor). Smoke-test a build without playing it:
 
 ```bash
 CHESS3D_SMOKE=4 CHESS3D_SMOKE_SHOT=/tmp/shot.png ./dist/3dchesspy
@@ -89,10 +98,9 @@ CHESS3D_SMOKE=4 CHESS3D_SMOKE_SHOT=/tmp/shot.png ./dist/3dchesspy
 | Action | Input |
 | --- | --- |
 | Select / move a piece | Left-click the piece, then a highlighted square |
-| Orbit the camera | Drag empty space, right-drag anywhere, or the arrow keys |
-| Zoom | Scroll wheel |
-| Reset camera | **R** key or **Reset view** button || Undo last move / restart | Buttons (top right) |
-| Quit | Esc |
+| Toggle help overlay | **H** key or **Help** button |
+| Undo last move / restart | Bottom-bar buttons |
+| Quit | **Esc** or the **Quit** button |
 
 Hot-seat two-player, like the original: White and Black share the window.
 
@@ -107,7 +115,17 @@ poetry run ruff check .    # linting
 Project layout:
 
 * `src/chess3d/engine.py` — pure rules engine (no UI dependencies).
-* `src/chess3d/pieces3d.py` — primitive-built 3D piece meshes.
-* `src/chess3d/app.py` — the single-window Ursina front-end.
+* `src/chess3d/pieces3d.py` — lathe-profile piece meshes (turned Staunton
+  style).
+* `src/chess3d/app.py` — the single-window Ursina front-end (fixed camera,
+  scene styling, HUD).
+* `assets/` — generated textures: `sky_gradient.png`, `floor.png`,
+  `squares/light_0-3.png` and `squares/dark_0-3.png` marble variants,
+  `marker_ring.png`, and `previews/` (one card render per piece type and
+  colour).
+* `tools/gen_previews.py` — regenerates `assets/previews/` headlessly
+  (`xvfb-run -a poetry run python tools/gen_previews.py`, then crop).
+* `tools/gen_textures.py` — regenerates the sky, floor, marble squares,
+  marker ring and contact-blob textures.
 
 Created in [T3 Code](https://t3.codes).
