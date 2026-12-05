@@ -11,9 +11,10 @@ window plus one window per board). This remake keeps the exact same rules but
 renders the three boards in a single cinematic 3D scene with click-to-move
 interaction, undo, and an in-window promotion picker.
 
-The camera is **fixed**: a diagonal corner view that cascades the three
+The camera starts on a fixed reference view: a diagonal corner view that cascades the three
 glass boards from upper-left to lower-right, matching the reference mock-up.
-Every board and every piece is visible at once; there is no orbiting or zooming.
+Every board and every piece is visible at once. You can also orbit (right-drag),
+zoom (scroll wheel) and pan (middle-drag); **R** returns to the reference view.
 
 The scene is a glossy dark studio: navy gradient sky, a dark floor with a
 coloured light pool under each board, marble squares, translucent glass slabs
@@ -107,6 +108,7 @@ CHESS3D_SMOKE=4 CHESS3D_SMOKE_SHOT=/tmp/shot.png ./dist/3dchesspy
 | Move *through* a piece in front of a target | **Right-click** the see-through marker |
 | Pick a piece hidden behind another | **Click the same spot again** to cycle through the stacked pieces |
 | Pick from a minimap | Click a cell in a board's minimap (selects / moves) |
+| Orbit / zoom / pan the view | **Right-drag** / **scroll wheel** / **middle-drag**; **R** resets |
 | Toggle help overlay | **H** key or **Help** button |
 | Undo last move / restart | Bottom-bar buttons |
 | Quit | **Esc** or the **Quit** button |

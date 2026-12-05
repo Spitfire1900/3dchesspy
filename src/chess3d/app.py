@@ -59,6 +59,8 @@ CAM_CENTER = Vec3(0.83, 2.89, 8.16)
 CAM_YAW = 220.5
 CAM_PITCH = 24.0
 CAM_DIST = 57.5
+MIN_DIST = 22.0
+MAX_DIST = 95.0
 HORIZONTAL_FOV = 29.6  # minimum horizontal extent
 VERTICAL_FOV = 23.0  # minimum vertical extent (stack of 3 boards + margin)
 
@@ -337,6 +339,11 @@ class Chess3D:
         self._pulse = 0.0
         self._cycle_spot: Vec2 | None = None
         self._cycle_info: tuple[int, int] | None = None
+
+        self._reset_view(apply=False)
+        self._rmb_down: Vec2 | None = None
+        self._rmb_dragging = False
+        self._mmb_last: Vec2 | None = None
 
         self._build_scene()
         self._build_ui()
@@ -1071,6 +1078,7 @@ class Chess3D:
             ('Left-click one of your pieces, then a highlighted square.', TEXT_DIM, 0.85),
             ('Blue: selected   Green: move   Gold: other board   Red: capture', TEXT_MAIN, 0.85),
             ('Piece hidden behind another? Click the same spot again to cycle.', TEXT_DIM, 0.85),
+            ('Right-drag orbits, scroll zooms, middle-drag pans, R resets the view.', TEXT_DIM, 0.85),
             (
                 'Right-click a glowing target to move through a piece in front of it.',
                 TEXT_DIM,
@@ -1113,7 +1121,26 @@ class Chess3D:
         if key == 'left mouse down':
             self._handle_click(mouse.hovered_entity)
         elif key == 'right mouse down':
-            self._handle_click(mouse.hovered_entity, through=True)
+            # Right-click still means "move through"; a drag orbits instead,
+            # so the click is decided on release.
+            self._rmb_down = Vec2(mouse.position[0], mouse.position[1])
+            self._rmb_dragging = False
+        elif key == 'right mouse up':
+            if self._rmb_down is not None and not self._rmb_dragging:
+                self._handle_click(mouse.hovered_entity, through=True)
+            self._rmb_down = None
+            self._rmb_dragging = False
+        elif key == 'middle mouse down':
+            self._mmb_last = Vec2(mouse.position[0], mouse.position[1])
+        elif key == 'middle mouse up':
+            self._mmb_last = None
+        elif key in ('scroll up', 'scroll down'):
+            if not (self.help_panel.enabled or self.settings_panel.enabled):
+                factor = 0.9 if key == 'scroll up' else 1 / 0.9
+                self.cam_dist = min(MAX_DIST, max(MIN_DIST, self.cam_dist * factor))
+                self._apply_camera()
+        elif key in ('r', 'home'):
+            self._reset_view()
         elif key == 'h':
             self._toggle_help()
         elif key == 'escape':
@@ -1498,6 +1525,7 @@ class Chess3D:
 
     def update(self) -> None:
         self._relayout()
+        self._drive_camera()
         if self.selected is not None:
             entity = self.piece_entities.get(id(self.selected))
             if entity is not None:
@@ -1521,27 +1549,62 @@ class Chess3D:
 
     # ---------------------------------------------------------------- camera
 
+    def _reset_view(self, apply: bool = True) -> None:
+        self.cam_yaw = CAM_YAW
+        self.cam_pitch = CAM_PITCH
+        self.cam_dist = CAM_DIST
+        self.cam_target = Vec3(CAM_CENTER)
+        if apply:
+            self._apply_camera()
+
+    def _drive_camera(self) -> None:
+        """Right-drag orbits, middle-drag pans (called every frame)."""
+        pos = Vec2(mouse.position[0], mouse.position[1])
+        if self._rmb_down is not None:
+            if not self._rmb_dragging and (pos - self._rmb_down).length() > 0.012:
+                self._rmb_dragging = True
+                self._rmb_down = pos
+            elif self._rmb_dragging:
+                d = pos - self._rmb_down
+                self._rmb_down = pos
+                self.cam_yaw -= d.x * 220.0
+                self.cam_pitch = min(85.0, max(8.0, self.cam_pitch - d.y * 130.0))
+                self._apply_camera()
+        if self._mmb_last is not None:
+            d = pos - self._mmb_last
+            self._mmb_last = pos
+            if d.length() > 0:
+                yaw = radians(self.cam_yaw)
+                right = Vec3(cos(yaw), 0, -sin(yaw))
+                fwd = Vec3(-sin(yaw), 0, -cos(yaw))
+                scale = self.cam_dist * 0.55
+                self.cam_target = self.cam_target - right * d.x * scale - fwd * d.y * scale
+                lim = 14.0
+                self.cam_target.x = min(CAM_CENTER.x + lim, max(CAM_CENTER.x - lim, self.cam_target.x))
+                self.cam_target.z = min(CAM_CENTER.z + lim, max(CAM_CENTER.z - lim, self.cam_target.z))
+                self._apply_camera()
+
     def _apply_camera(self) -> None:
-        """Place the fixed camera.  There is no orbiting or zooming: the
-        framing always matches the reference viewport."""
+        """Place the camera from the orbit state (reset: the reference view)."""
         # Keep the whole three-board stack in view at any window shape: the
         # lens is at least HORIZONTAL_FOV wide and at least VERTICAL_FOV tall.
         aspect = window.aspect_ratio
         t_h = tan(radians(HORIZONTAL_FOV) / 2)
         t_v = tan(radians(VERTICAL_FOV) / 2)
         camera.fov = degrees(2 * atan(max(t_h, t_v * aspect)))
-        yaw = radians(CAM_YAW)
-        pitch = radians(CAM_PITCH)
+        yaw = radians(self.cam_yaw)
+        pitch = radians(self.cam_pitch)
         offset = (
             Vec3(
                 sin(yaw) * cos(pitch),
                 sin(pitch),
                 cos(yaw) * cos(pitch),
             )
-            * CAM_DIST
+            * self.cam_dist
         )
-        camera.position = CAM_CENTER + offset
-        camera.look_at(CAM_CENTER)
+        camera.position = self.cam_target + offset
+        camera.rotation = (0, 0, 0)  # look_at inherits the previous roll otherwise
+        camera.look_at(self.cam_target)
         set_camera_position(camera.position)
 
     # ------------------------------------------------------------------ misc
