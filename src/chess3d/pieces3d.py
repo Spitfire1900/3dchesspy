@@ -1,9 +1,12 @@
-"""Smooth lathe-profile meshes for each 3Dc piece type.
+"""Smooth lathe-profile meshes for each 3Dc piece type: the Bajoran Temple set.
 
-Every piece is built from high-resolution lathes (radius/height profiles
-revolved around the Y axis) plus a few primitives for the details, so the
-silhouettes read as turned, glossy Staunton-style pieces rather than
-stacked boxes:
+Every piece is carved temple stone with hammered-metal trim: a stepped
+ziggurat base, ridged bands, and the Bajoran motifs (earring hoops and
+crescents, lanterns, prayer-bell forms, and the glowing Orb of the Prophets
+as a finial).  Each part carries a ``mat`` tag ('body', 'metal' or 'glow')
+that ``apply_piece_material`` turns into shader inputs.  Everything is built
+from high-resolution lathes (radius/height profiles revolved around the Y
+axis) plus a few primitives, so the silhouettes read as turned pieces:
 
 * Y board: king, queen, bishop, knight, rook, pawn (ordinary chess set).
 * X/Z boards: prince, princess, abbey, cannon, galley (plus pawns).
@@ -20,12 +23,35 @@ from ursina import Entity, Mesh, Vec3, color
 
 from chess3d.engine import Color, PieceType
 
-WHITE_BODY = color.rgb32(246, 226, 178)  # pale bone-gold ivory
-WHITE_DARK = color.rgb32(206, 166, 98)  # brass-gold trim
-BLACK_BODY = color.rgb32(44, 24, 40)  # aubergine-black lacquer, kept readable
-BLACK_DARK = color.rgb32(22, 10, 22)
+# White: pale carved alabaster, hammered-gold trim, pale-blue Orb glow.
+# Black: deep indigo obsidian, turquoise-metal trim, amber Orb glow.
+WHITE_BODY = color.rgb32(240, 234, 220)
+WHITE_TRIM = color.rgb32(226, 160, 36)
+WHITE_GLOW = color.rgb32(176, 222, 255)
+WHITE_DARK = color.rgb32(120, 84, 56)  # carved recesses
+BLACK_BODY = color.rgb32(50, 62, 148)
+BLACK_TRIM = color.rgb32(40, 214, 196)
+BLACK_GLOW = color.rgb32(255, 168, 48)
+BLACK_DARK = color.rgb32(10, 12, 40)
+
+# Material class per palette colour (see apply_piece_material in app.py).
+MATERIAL_OF = {
+    tuple(WHITE_BODY): 'body',
+    tuple(WHITE_DARK): 'body',
+    tuple(WHITE_TRIM): 'metal',
+    tuple(WHITE_GLOW): 'glow',
+    tuple(BLACK_BODY): 'body',
+    tuple(BLACK_DARK): 'body',
+    tuple(BLACK_TRIM): 'metal',
+    tuple(BLACK_GLOW): 'glow',
+}
 
 SEGMENTS = 32
+
+
+def _tag(entity, col):
+    entity.mat = MATERIAL_OF.get(tuple(col), 'body')
+    return entity
 
 
 def _profile_normals(profile):
@@ -67,8 +93,15 @@ def _make_mesh(verts, tris, normals) -> Mesh:
     return Mesh(vertices=verts, triangles=flipped, normals=normals, mode='triangle')
 
 
-def _lathe(parent, profile, col, segments=SEGMENTS):
-    """Revolve ``profile`` into a smooth mesh child of ``parent``."""
+def _lathe(parent, profile, col, segments=SEGMENTS, arc=None):
+    """Revolve ``profile`` into a smooth mesh child of ``parent``.
+
+    ``arc=(a0, a1)`` (degrees) sweeps only part of the circle, leaving open ends.
+    """
+    a0, a1 = (0.0, 360.0) if arc is None else arc
+    closed = arc is None
+    count = segments if closed else segments + 1
+    step = math.radians(a1 - a0) / segments
     verts: list[Vec3] = []
     rings: list[list[int]] = []
     for r, y in profile:
@@ -77,8 +110,8 @@ def _lathe(parent, profile, col, segments=SEGMENTS):
             verts.append(Vec3(0.0, y, 0.0))
             continue
         ring = []
-        for j in range(segments):
-            angle = 2.0 * math.pi * j / segments
+        for j in range(count):
+            angle = math.radians(a0) + step * j
             ring.append(len(verts))
             verts.append(Vec3(r * math.sin(angle), y, r * math.cos(angle)))
         rings.append(ring)
@@ -90,27 +123,29 @@ def _lathe(parent, profile, col, segments=SEGMENTS):
         if len(ring) == 1:
             normals.append(Vec3(0.0, -ny, 0.0))
             continue
-        for j in range(segments):
-            angle = 2.0 * math.pi * j / segments
+        for j in range(count):
+            angle = math.radians(a0) + step * j
             normals.append(Vec3(-nr * math.sin(angle), -ny, -nr * math.cos(angle)))
 
     tris: list[int] = []
     for i in range(len(rings) - 1):
         lo, hi = rings[i], rings[i + 1]
+        span = len(lo) if closed or len(lo) == 1 else len(lo) - 1
         if len(lo) == 1:
-            for j in range(len(hi)):
+            span = len(hi) if closed else len(hi) - 1
+            for j in range(span):
                 tris += (lo[0], hi[j], hi[(j + 1) % len(hi)])
         elif len(hi) == 1:
-            for j in range(len(lo)):
+            for j in range(span):
                 tris += (lo[j], hi[0], lo[(j + 1) % len(lo)])
         else:
-            for j in range(len(lo)):
+            for j in range(span):
                 n = (j + 1) % len(lo)
                 tris += (lo[j], lo[n], hi[n])
                 tris += (lo[j], hi[n], hi[j])
 
     mesh = _make_mesh(verts, tris, normals)
-    return Entity(parent=parent, model=mesh, color=col)
+    return _tag(Entity(parent=parent, model=mesh, color=col), col)
 
 
 def _lathe_mesh(profile, segments=SEGMENTS) -> Mesh:
@@ -198,7 +233,7 @@ def _loft(parent, sections, col, segments=SEGMENTS):
     sign = 1.0 if outward < 0 else -1.0  # Ursina's lit side is opposite the winding normal
     normals = [(n.normalized() * sign) if n.length() > 1e-9 else Vec3(0, 1, 0) for n in normals]
     mesh = _make_mesh(verts, tris, normals)
-    return Entity(parent=parent, model=mesh, color=col)
+    return _tag(Entity(parent=parent, model=mesh, color=col), col)
 
 
 def _base(radius):
@@ -218,23 +253,29 @@ def _cone(parent, diameter, base_y, height, col):
 
 
 def _cube(parent, size, x, y, z, col, rotation=(0, 0, 0)):
-    return Entity(
-        parent=parent,
-        model=_box_mesh(),
-        color=col,
-        position=(x, y, z),
-        scale=size,
-        rotation=rotation,
+    return _tag(
+        Entity(
+            parent=parent,
+            model=_box_mesh(),
+            color=col,
+            position=(x, y, z),
+            scale=size,
+            rotation=rotation,
+        ),
+        col,
     )
 
 
 def _sphere(parent, diameter, x, y, z, col, squash=(1, 1, 1)):
-    return Entity(
-        parent=parent,
-        model=_lathe_mesh(_sphere_profile(), 20),
-        color=col,
-        position=(x, y, z),
-        scale=(diameter * squash[0], diameter * squash[1], diameter * squash[2]),
+    return _tag(
+        Entity(
+            parent=parent,
+            model=_lathe_mesh(_sphere_profile(), 20),
+            color=col,
+            position=(x, y, z),
+            scale=(diameter * squash[0], diameter * squash[1], diameter * squash[2]),
+        ),
+        col,
     )
 
 
@@ -344,212 +385,334 @@ def _interp(table, v):
     return table[-1][1]
 
 
+def _zig(radius):
+    """Stepped ziggurat plinth profile (three tiers), ending at height .20."""
+    r = radius
+    return [
+        (0.0, 0.0),
+        (r, 0.0),
+        (r, 0.05),
+        (r * 0.92, 0.05),
+        (r * 0.92, 0.095),
+        (r * 0.80, 0.095),
+        (r * 0.80, 0.14),
+        (r * 0.62, 0.14),
+        (r * 0.62, 0.185),
+        (r * 0.44, 0.185),
+        (r * 0.44, 0.20),
+    ]
+
+
+def _plinth(root, radius, body, trim):
+    """Ziggurat base plus a gold inlay ring on the lowest tier."""
+    _band(root, 0.0, radius, 0.05, trim, grow=0.014)
+    return _zig(radius)
+
+
+def _band(root, y, r, h, col, grow=0.02, segments=SEGMENTS):
+    """A raised carved/hammered ring of radius ``r`` (hidden inside the body)."""
+    prof = [
+        (r - 0.03, y),
+        (r + grow, y + h * 0.15),
+        (r + grow, y + h * 0.85),
+        (r - 0.03, y + h),
+    ]
+    return _lathe(root, prof, col, segments)
+
+
+def _hoop(root, big_r, tube, col, y, rotation=(90, 0, 0), arc=None, x=0.0, z=0.0, steps=10):
+    """A torus: ``big_r`` ring radius, ``tube`` tube radius; ``arc`` in degrees
+    about the swept axis keeps just part of the ring (a crescent).  By default
+    it stands upright; rotation_x 90 sends the arc's centre to the bottom."""
+    prof = [
+        (big_r + tube * math.cos(2 * math.pi * k / steps), tube * math.sin(2 * math.pi * k / steps))
+        for k in range(steps + 1)
+    ]
+    ent = _lathe(root, prof, col, 40 if arc is None else 28, arc)
+    ent.position = (x, y, z)
+    ent.rotation = rotation
+    return ent
+
+
+def _tip(root, x, y, z, length, thick, col, tilt=(0, 0, 0)):
+    """A tapered spike standing on (x, y, z)."""
+    cone = _cone(root, thick, 0.0, length, col)
+    cone.position = (x, y, z)
+    cone.rotation = tilt
+    return cone
+
+
 def build_piece_mesh(root: Entity, piece_type: PieceType, col: Color) -> None:
     """Attach the lathe and primitive parts for ``piece_type`` to ``root``."""
-    body = WHITE_BODY if col is Color.WHITE else BLACK_BODY
-    dark = WHITE_DARK if col is Color.WHITE else BLACK_DARK
+    white = col is Color.WHITE
+    body = WHITE_BODY if white else BLACK_BODY
+    trim = WHITE_TRIM if white else BLACK_TRIM
+    glow = WHITE_GLOW if white else BLACK_GLOW
+    dark = WHITE_DARK if white else BLACK_DARK
+
+    def base(radius):
+        return _plinth(root, radius, body, trim)
 
     if piece_type is PieceType.PAWN:
+        # A prayer bell on a short stem.
         _lathe(
             root,
-            _base(0.34)
+            base(0.34)
             + [
-                (0.14, 0.24),
-                (0.125, 0.46),
-                (0.16, 0.52),
-                (0.16, 0.55),
-                (0.115, 0.58),
-                (0.185, 0.66),
-                (0.195, 0.75),
-                (0.135, 0.85),
-                (0.055, 0.925),
-                (0.0, 0.945),
+                (0.12, 0.24),
+                (0.10, 0.34),
+                (0.10, 0.46),
+                (0.15, 0.48),
+                (0.15, 0.52),
+                (0.10, 0.54),
+                (0.22, 0.60),
+                (0.22, 0.64),
+                (0.20, 0.72),
+                (0.15, 0.80),
+                (0.09, 0.87),
+                (0.04, 0.91),
+                (0.0, 0.92),
             ],
             body,
         )
+        _band(root, 0.595, 0.22, 0.05, trim)
+        _band(root, 0.475, 0.15, 0.05, trim)
+        _sphere(root, 0.075, 0, 0.935, 0, trim)  # clapper knob
 
     elif piece_type is PieceType.ROOK:
+        # Stepped temple tower with slit windows and gold-capped merlons.
         _lathe(
             root,
-            _base(0.36)
+            base(0.36)
             + [
-                (0.24, 0.18),
-                (0.21, 0.80),
-                (0.24, 0.88),
-                (0.30, 0.97),
-                (0.30, 1.12),
-                (0.30, 1.12),
-                (0.185, 1.12),
-                (0.185, 1.05),
+                (0.25, 0.24),
+                (0.25, 0.52),
+                (0.21, 0.52),
+                (0.21, 0.88),
+                (0.27, 0.88),
+                (0.27, 1.12),
+                (0.27, 1.12),
+                (0.18, 1.12),
+                (0.18, 1.05),
                 (0.0, 1.05),
             ],
             body,
         )
+        _band(root, 0.50, 0.25, 0.06, trim)
+        _band(root, 0.86, 0.27, 0.05, trim)
         for sx, sz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-            _cube(root, (0.15, 0.15, 0.15), sx * 0.24, 1.19, sz * 0.24, body)
+            _cube(root, (0.15, 0.15, 0.15), sx * 0.23, 1.19, sz * 0.23, body)
+            _cube(root, (0.17, 0.04, 0.17), sx * 0.23, 1.28, sz * 0.23, trim)
+        for ang in (0, 90, 180, 270):  # slit windows
+            sx, sz = math.sin(math.radians(ang)), math.cos(math.radians(ang))
+            _cube(root, (0.05, 0.20, 0.05), sx * 0.215, 0.70, sz * 0.215, dark)
 
     elif piece_type is PieceType.KNIGHT:
-        _lathe(root, _base(0.36) + [(0.24, 0.18), (0.20, 0.28), (0.23, 0.33), (0.0, 0.33)], body)
+        _lathe(root, base(0.36) + [(0.24, 0.24), (0.21, 0.30), (0.23, 0.34), (0.0, 0.34)], body)
         sections = _horse_sections()
         head = _loft(root, sections, body)
         head.name = 'knight_head'
-        # Mane: a dark ridge following the back of the neck.
+        # Mane: a gold ridge following the back of the neck.
         mane = [
             (y, cz - hz + 0.015 - 0.03 * (1 - k), 0.04 * k, 0.085 * k)
             for y, cz, _hx, hz in sections
             if 0.50 <= y <= 1.22
             for k in (min(1.0, (1.22 - y) / 0.10, (y - 0.50) / 0.10),)
         ]
-        _loft(root, mane, dark, 14)
+        _loft(root, mane, trim, 14)
+        _band(root, 0.30, 0.215, 0.05, trim)
         for sx in (-1, 1):
-            _sphere(root, 0.07, sx * 0.083, 1.03, 0.13, dark)  # eyes
+            _sphere(root, 0.07, sx * 0.083, 1.03, 0.13, glow)  # eyes
             _sphere(root, 0.03, sx * 0.04, 0.74, 0.485, dark, squash=(1, 1.5, 0.7))  # nostrils
             ear = _cone(root, 0.075, 0.0, 0.2, body)
             ear.position = (sx * 0.05, 1.20, -0.05)
             ear.rotation = (-16, 0, sx * -8)
+            # The Bajoran earring: a small gold hoop through each ear.
+            _hoop(
+                root, 0.05, 0.014, trim, 1.10, rotation=(0, 0, 90), x=sx * 0.095, z=-0.045, steps=8
+            )
 
     elif piece_type is PieceType.BISHOP:
+        # A slender temple spire crowned with the Orb.
         _lathe(
             root,
-            _base(0.34)
+            base(0.34)
             + [
-                (0.14, 0.26),
-                (0.15, 0.70),
-                (0.165, 0.97),
-                (0.195, 1.04),
-                (0.195, 1.07),
-                (0.125, 1.11),
-                (0.18, 1.18),
-                (0.195, 1.33),
-                (0.15, 1.46),
-                (0.065, 1.54),
+                (0.13, 0.26),
+                (0.13, 0.70),
+                (0.19, 0.76),
+                (0.19, 0.80),
+                (0.12, 0.85),
+                (0.20, 0.98),
+                (0.20, 1.10),
+                (0.16, 1.26),
+                (0.105, 1.40),
+                (0.05, 1.52),
                 (0.0, 1.56),
             ],
             body,
         )
-        _sphere(root, 0.13, 0, 1.64, 0, dark)
+        _band(root, 0.74, 0.19, 0.06, trim)
+        _band(root, 1.04, 0.20, 0.05, trim)
+        _band(root, 1.24, 0.165, 0.035, trim)
+        _band(root, 1.38, 0.115, 0.03, trim)
+        for ang in (0, 120, 240):  # carved slits up the spire
+            sx, sz = math.sin(math.radians(ang)), math.cos(math.radians(ang))
+            _cube(root, (0.025, 0.30, 0.025), sx * 0.18, 1.12, sz * 0.18, dark, (0, ang, 0))
+        _sphere(root, 0.11, 0, 1.62, 0, glow)
 
     elif piece_type is PieceType.QUEEN:
+        # A crown of tall gold ear-cuff spikes round a floating Orb.
         _lathe(
             root,
-            _base(0.38)
+            base(0.38)
             + [
                 (0.17, 0.28),
                 (0.14, 0.90),
-                (0.13, 1.28),
-                (0.185, 1.35),
-                (0.185, 1.39),
-                (0.13, 1.43),
-                (0.19, 1.56),
+                (0.13, 1.18),
+                (0.19, 1.24),
+                (0.19, 1.28),
+                (0.13, 1.33),
+                (0.17, 1.44),
+                (0.23, 1.60),
                 (0.25, 1.72),
-                (0.25, 1.85),
-                (0.25, 1.85),
-                (0.155, 1.85),
-                (0.155, 1.76),
-                (0.0, 1.76),
+                (0.25, 1.74),
+                (0.16, 1.74),
+                (0.16, 1.68),
+                (0.0, 1.68),
             ],
             body,
         )
-        for i in range(6):  # coronet points around the cup rim
-            angle = math.pi / 3 * i
-            _sphere(root, 0.075, math.sin(angle) * 0.225, 1.87, math.cos(angle) * 0.225, dark)
-        _sphere(root, 0.19, 0, 1.96, 0, dark)
+        _band(root, 1.22, 0.19, 0.06, trim)
+        _band(root, 1.70, 0.25, 0.05, trim)
+        for i in range(7):
+            a = 2 * math.pi * i / 7
+            sx, sz = math.sin(a), math.cos(a)
+            _tip(root, sx * 0.20, 1.74, sz * 0.20, 0.30, 0.075, trim, (sz * 14, 0, -sx * 14))
+        _sphere(root, 0.17, 0, 1.86, 0, glow)
 
     elif piece_type is PieceType.KING:
+        # The tallest: an armillary of two crossed earring hoops round the Orb.
         _lathe(
             root,
-            _base(0.38)
+            base(0.38)
             + [
                 (0.175, 0.32),
                 (0.145, 1.05),
-                (0.14, 1.48),
-                (0.205, 1.56),
-                (0.205, 1.61),
-                (0.145, 1.66),
-                (0.19, 1.82),
+                (0.14, 1.40),
+                (0.205, 1.48),
+                (0.205, 1.53),
+                (0.145, 1.58),
+                (0.19, 1.74),
+                (0.25, 1.88),
                 (0.25, 1.98),
-                (0.25, 2.12),
-                (0.25, 2.12),
-                (0.16, 2.12),
-                (0.16, 2.03),
-                (0.0, 2.03),
+                (0.25, 1.98),
+                (0.16, 1.98),
+                (0.16, 1.90),
+                (0.0, 1.90),
             ],
             body,
         )
-        _cube(root, (0.055, 0.24, 0.055), 0, 2.20, 0, body)  # cross
-        _cube(root, (0.16, 0.055, 0.055), 0, 2.24, 0, body)
+        _band(root, 1.46, 0.205, 0.06, trim)
+        _band(root, 1.93, 0.25, 0.05, trim)
+        for i in range(4):
+            a = math.pi / 2 * i + math.pi / 4
+            _sphere(root, 0.07, math.sin(a) * 0.22, 2.0, math.cos(a) * 0.22, trim)
+        _hoop(root, 0.18, 0.024, trim, 2.14, rotation=(90, 0, 0))
+        _hoop(root, 0.18, 0.024, trim, 2.14, rotation=(90, 90, 0))
+        _sphere(root, 0.18, 0, 2.14, 0, glow)
 
     elif piece_type is PieceType.PRINCE:
+        # A cup of two crossed crescents cradling the Orb.
         _lathe(
             root,
-            _base(0.36)
+            base(0.36)
             + [
                 (0.155, 0.31),
                 (0.135, 0.98),
-                (0.13, 1.28),
-                (0.19, 1.35),
-                (0.19, 1.40),
-                (0.135, 1.44),
-                (0.17, 1.55),
-                (0.22, 1.66),
-                (0.22, 1.72),
-                (0.22, 1.72),
-                (0.145, 1.72),
-                (0.145, 1.65),
-                (0.0, 1.65),
+                (0.13, 1.22),
+                (0.19, 1.28),
+                (0.19, 1.32),
+                (0.135, 1.37),
+                (0.18, 1.48),
+                (0.21, 1.58),
+                (0.21, 1.62),
+                (0.12, 1.62),
+                (0.12, 1.56),
+                (0.0, 1.56),
             ],
             body,
         )
-        _sphere(root, 0.19, 0, 1.79, 0, dark)
+        _band(root, 1.26, 0.19, 0.06, trim)
+        _band(root, 1.58, 0.21, 0.05, trim)
+        for yaw in (45, 135):
+            _hoop(root, 0.19, 0.03, trim, 1.74, rotation=(90, yaw, 0), arc=(-115, 115))
+        _sphere(root, 0.15, 0, 1.76, 0, glow)
 
     elif piece_type is PieceType.PRINCESS:
+        # A lantern on a slender stem, hung with a small earring hoop.
         _lathe(
             root,
-            _base(0.34)
+            base(0.34)
             + [
                 (0.15, 0.27),
                 (0.13, 0.88),
-                (0.125, 1.14),
+                (0.125, 1.10),
+                (0.175, 1.16),
                 (0.175, 1.20),
-                (0.175, 1.24),
-                (0.125, 1.28),
-                (0.18, 1.40),
-                (0.235, 1.55),
-                (0.235, 1.67),
-                (0.235, 1.67),
-                (0.145, 1.67),
-                (0.145, 1.59),
-                (0.0, 1.59),
+                (0.125, 1.24),
+                (0.19, 1.28),
+                (0.20, 1.31),
+                (0.0, 1.31),
             ],
             body,
         )
-        for i in range(5):
-            angle = 2 * math.pi / 5 * i
-            _sphere(root, 0.068, math.sin(angle) * 0.205, 1.69, math.cos(angle) * 0.205, dark)
-        _sphere(root, 0.17, 0, 1.77, 0, dark)
+        _band(root, 1.14, 0.175, 0.06, trim)
+        _band(root, 0.80, 0.135, 0.04, trim)
+        _sphere(root, 0.34, 0, 1.47, 0, glow, squash=(1, 1.15, 1))  # lantern glass
+        for i in range(4):  # gold ribs
+            a = math.pi / 2 * i + math.pi / 4
+            _cube(root, (0.035, 0.34, 0.035), math.sin(a) * 0.16, 1.47, math.cos(a) * 0.16, trim)
+        _lathe(root, [(0.0, 1.62), (0.23, 1.62), (0.20, 1.64), (0.0, 1.80)], trim, 32)  # canopy
+        _hoop(root, 0.05, 0.013, trim, 1.84, rotation=(0, 0, 90), steps=8)
+        _sphere(root, 0.07, 0, 1.80, 0, trim)
 
     elif piece_type is PieceType.ABBEY:
+        # A stepped pagoda-stupa: widening eaves up a stem, ending in a spike.
         _lathe(
             root,
-            _base(0.34)
+            base(0.34)
             + [
-                (0.14, 0.28),
-                (0.155, 0.80),
-                (0.17, 1.02),
-                (0.20, 1.09),
+                (0.14, 0.26),
+                (0.15, 0.60),
+                (0.15, 0.66),
+                (0.30, 0.68),
+                (0.30, 0.71),
+                (0.13, 0.84),
+                (0.13, 0.90),
+                (0.25, 0.92),
+                (0.25, 0.95),
+                (0.10, 1.04),
+                (0.10, 1.10),
                 (0.20, 1.12),
-                (0.13, 1.16),
+                (0.20, 1.15),
+                (0.07, 1.25),
+                (0.045, 1.35),
+                (0.03, 1.62),
+                (0.0, 1.70),
             ],
             body,
         )
-        _cone(root, 0.42, 1.16, 0.38, body)  # mitre
-        _cube(root, (0.05, 0.18, 0.05), 0, 1.64, 0, dark)  # cross
-        _cube(root, (0.13, 0.05, 0.05), 0, 1.68, 0, dark)
+        for y, r in ((0.665, 0.30), (0.915, 0.25), (1.115, 0.20)):
+            _band(root, y, r, 0.04, trim, grow=0.012)
+        for y in (1.42, 1.54):
+            _band(root, y, 0.04, 0.04, trim, grow=0.015)
+        _sphere(root, 0.09, 0, 1.71, 0, glow)
 
     elif piece_type is PieceType.CANNON:
-        _lathe(root, _base(0.36) + [(0.25, 0.18), (0.27, 0.27), (0.0, 0.27)], body)
-        _cube(root, (0.34, 0.15, 0.50), 0, 0.345, 0.0, body)  # carriage
-        _cube(root, (0.34, 0.07, 0.16), 0, 0.42, -0.24, body, rotation=(-18, 0, 0))  # trail
+        _lathe(root, base(0.36) + [(0.25, 0.24), (0.27, 0.30), (0.0, 0.30)], body)
+        _cube(root, (0.34, 0.15, 0.50), 0, 0.375, 0.0, body)  # carriage
+        _cube(root, (0.34, 0.07, 0.16), 0, 0.45, -0.24, body, rotation=(-18, 0, 0))  # trail
         barrel = _lathe(
             root,
             [
@@ -564,32 +727,38 @@ def build_piece_mesh(root: Entity, piece_type: PieceType, col: Color) -> None:
                 (0.115, 0.60),
                 (0.0, 0.60),
             ],
-            dark,
+            trim,
         )
-        barrel.position = (0, 0.50, -0.14)
+        barrel.position = (0, 0.53, -0.14)
         barrel.rotation = (62, 0, 0)  # muzzle up and forward
+        for ly in (0.0, 0.14, 0.28):  # carved ridges
+            ring = _band(barrel, ly, 0.11, 0.035, body, grow=0.012)
+            ring.world_parent = root
+        orb = _sphere(barrel, 0.13, 0, 0.66, 0, glow)  # the Orb in the muzzle
+        orb.world_parent = root
         for sx in (-1, 1):  # spoked wheels
-            rim = _cylinder(root, 0.2, 0.06, sx * 0.21, 0.27, 0.02, dark, rotation=(0, 0, 90))
+            rim = _cylinder(root, 0.2, 0.06, sx * 0.21, 0.30, 0.02, trim, rotation=(0, 0, 90))
             rim.name = 'wheel'
-            _cylinder(root, 0.05, 0.10, sx * 0.21, 0.27, 0.02, body, rotation=(0, 0, 90))
+            _cylinder(root, 0.05, 0.10, sx * 0.21, 0.30, 0.02, body, rotation=(0, 0, 90))
             for ang in (0, 60, 120):
-                _cube(root, (0.05, 0.37, 0.035), sx * 0.21, 0.27, 0.02, body, rotation=(ang, 0, 0))
+                _cube(root, (0.05, 0.37, 0.035), sx * 0.21, 0.30, 0.02, body, rotation=(ang, 0, 0))
 
     elif piece_type is PieceType.GALLEY:
-        _lathe(root, _base(0.36) + [(0.25, 0.18), (0.26, 0.24), (0.0, 0.24)], body)
+        _lathe(root, base(0.36) + [(0.25, 0.24), (0.26, 0.28), (0.0, 0.28)], body)
         hull = _loft(root, _hull_sections(), body)
         hull.rotation = (90, 0, 0)  # loft runs along y; lay it along z
-        hull.position = (0, 0.42, 0)
-        _cube(root, (0.30, 0.03, 0.62), 0, 0.50, 0.0, dark)  # deck
-        prow = _cone(root, 0.15, 0.0, 0.34, body)  # beak / ram
-        prow.position = (0, 0.33, 0.34)
+        hull.position = (0, 0.44, 0)
+        _cube(root, (0.30, 0.03, 0.62), 0, 0.52, 0.0, trim)  # deck
+        prow = _cone(root, 0.15, 0.0, 0.34, trim)  # beak / ram
+        prow.position = (0, 0.35, 0.34)
         prow.rotation = (82, 0, 0)
-        _sphere(root, 0.11, 0, 0.50, -0.36, dark)  # stern lantern
-        _cylinder(root, 0.028, 0.80, 0, 0.88, 0.02, body)  # mast
-        sail = _cube(root, (0.03, 0.46, 0.36), 0, 0.93, 0.02, dark)  # sail
+        _sphere(root, 0.11, 0, 0.52, -0.36, glow)  # stern lantern
+        _cylinder(root, 0.028, 0.80, 0, 0.90, 0.02, trim)  # mast
+        _hoop(root, 0.20, 0.022, trim, 1.02, rotation=(0, 90, 0), arc=(-150, 150), z=0.02)
+        sail = _cube(root, (0.03, 0.46, 0.36), 0, 0.95, 0.02, dark)  # carved sail panel
         sail.rotation = (0, 0, 0)
-        _cube(root, (0.30, 0.03, 0.03), 0, 1.16, 0.02, body)  # yard
-        _sphere(root, 0.07, 0, 1.30, 0.02, dark)  # masthead
+        _cube(root, (0.30, 0.03, 0.03), 0, 1.18, 0.02, trim)  # yard
+        _sphere(root, 0.08, 0, 1.31, 0.02, glow)  # masthead Orb
 
     else:  # pragma: no cover - engine guarantees one of the eleven types
         raise ValueError(f'no mesh recipe for {piece_type!r}')
