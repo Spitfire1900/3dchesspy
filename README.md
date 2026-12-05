@@ -16,21 +16,18 @@ glass boards from upper-left to lower-right, matching the reference mock-up.
 Every board and every piece is visible at once. You can also orbit (right-drag),
 zoom (scroll wheel) and pan (middle-drag); **R** returns to the reference view.
 
-The scene is a glossy dark studio: navy gradient sky, a dark floor with a
-coloured light pool under each board, marble squares, translucent glass slabs
-with neon rim beams (gold X, blue Y, green Z), and bold turned pieces in
-golden ivory and polished ebony (a horse-head knight, a wheeled cannon, a
-sailing galley...).  Lighting comes from custom GLSL shaders
-(`src/chess3d/shaders.py`: hemispheric ambient, key light, specular, fake
-environment reflection, fresnel rim and glass) with soft stretched contact
-shadows, so it renders identically on every GL driver (no shadow maps).
+The look is **THE PROMENADE** (Deep Space 9, Bajoran/Ferengi): a lived-in, warm
+scene of burgundy and aubergine, terracotta sandstone and dark-burgundy stone
+squares, brushed-brass rails and finials, and a glowing inlay line per board
+(gold X, teal Y, crimson Z), under lantern-amber light with a cold
+Celestial-Temple glow hanging behind the boards.  The HUD is hammered-brass
+frames with chamfered corners, glyph dividers and a bundled Yrsa serif
+(`assets/fonts`, SIL OFL), kept deliberately label-light.  Lighting comes from
+custom GLSL shaders (`src/chess3d/shaders.py`) with soft contact shadows, so
+it renders identically on every GL driver (no shadow maps).  Regenerate assets
+with `tools/gen_textures.py`, `gen_glow.py` and `gen_previews.py`.
 
-A HUD of rounded glass panels surrounds the scene: a title block, one live
-**minimap per board** with tiny piece icons (left), a **piece card** with a
-render of the selected piece and its movement plus a legend (right), and the
-controls in the bottom bars (New Game, Undo, Settings, Help, Quit).  Moves
-glide between squares; the Settings panel toggles move animation, cross-board
-light beams and pulsing highlights.
+![Promenade look](docs/preview_C.png)
 
 Clicking a piece shows neon guiding highlights (they breathe gently):
 
