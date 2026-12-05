@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-DEFAULT_PACK = 'promenade'
+DEFAULT_PACK = 'ferengi'
 
 EVENTS = (
     'select',  # pick up one of your pieces
