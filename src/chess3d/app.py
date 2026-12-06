@@ -49,6 +49,7 @@ from chess3d.ai import Level
 from chess3d.ai import choose_move as cpu_choose_move
 from chess3d.ai import snapshot as cpu_snapshot
 from chess3d.engine import PROMOTABLE, Color, Game, GameState, Move, MoveKind, Piece, PieceType
+from chess3d import home_padd
 from chess3d.guide import (
     HELP_SECTIONS,
     PIECE_GUIDE,
@@ -443,6 +444,7 @@ class Chess3D:
         self._rebuild_piece_entities()
         self._apply_camera()
         self.ambience.start()
+        home_padd.start(self)  # home screen (or --mode / CHESS3D_MODE straight in)
 
         if os.environ.get('CHESS3D_PROBE'):  # dev aid: print window pixels of squares
             invoke(self._probe, delay=2.0)
@@ -1768,7 +1770,7 @@ class Chess3D:
             elif self.tutorial is not None:
                 self._tut_exit()
             else:
-                application.quit()
+                home_padd.back_to_home(self)  # Esc from the game returns to the home screen
 
     def _ui_point(self, world: Vec3) -> Vec2 | None:
         """Project a world point to camera.ui coordinates (None if behind the camera)."""
