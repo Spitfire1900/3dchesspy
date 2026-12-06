@@ -32,20 +32,23 @@ class Mode:
     accent: tuple[int, int, int]  # inlay colour used for the row marker
     specs: tuple[tuple[str, str], ...] = field(default_factory=tuple)
 
-    def load(self) -> Callable | None:
-        """Import the launch callable (None when the module/attribute is missing)."""
+    def _resolve(self):
         try:
-            return getattr(importlib.import_module(self.module), self.func)
+            module = importlib.import_module(self.module)
+            return module, getattr(module, self.func)
         except (ImportError, AttributeError):
             return None
 
+    def load(self) -> Callable | None:
+        """Import the launch callable (None when the module/attribute is missing)."""
+        found = self._resolve()
+        return found and found[1]
+
     def availability(self) -> str:
-        try:
-            mod = importlib.import_module(self.module)
-            getattr(mod, self.func)
-        except (ImportError, AttributeError):
+        found = self._resolve()
+        if found is None:
             return MISSING
-        return READY if getattr(mod, 'IMPLEMENTED', True) else SOON
+        return READY if getattr(found[0], 'IMPLEMENTED', True) else SOON
 
 
 MODES: tuple[Mode, ...] = (

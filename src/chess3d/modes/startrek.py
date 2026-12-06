@@ -854,9 +854,6 @@ class StarTrekChess(Chess3D):
             return
         super().input(key)
 
-    def _probe(self) -> None:  # dev aid of the 3Dc mode; not supported here
-        return
-
     def _smoke_select(self) -> None:
         mover = max(self.game.pieces, key=lambda p: len(self.game.legal_moves(p)))
         self._select(mover)
@@ -950,15 +947,5 @@ def launch_startrek(app=None, on_exit=None) -> StarTrekMode:
 
 
 def launch_from_home(home_app):
-    """Home-screen registry entry: run the mode on the home screen's window.
-
-    Returns the teardown callable the home screen invokes before it reopens.
-    """
-    home_app.ambience.stop()  # the mode brings its own music
-    mode = launch_startrek(home_app.app, on_exit=home_app.home.show)
-
-    def teardown() -> None:
-        mode.stop()
-        home_app.ambience.start()
-
-    return teardown
+    """Home-screen registry entry: run on the home screen's window; returns the teardown."""
+    return launch_startrek(home_app.app, on_exit=home_app.home.show).stop

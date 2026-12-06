@@ -385,8 +385,6 @@ def _clamp(value: float, lo: float, hi: float) -> float:
 class Chess3D:
     """The game: three stacked boards, click-to-move, one fixed camera."""
 
-    HOME_SCREEN = True
-
     # Per-mode knobs: chess3d.modes.standard subclasses this and overrides them.
     TITLE = 'PROMENADE // DEEP SPACE 9  THREE-DIMENSIONAL CHESS'
     TITLE_TEXT = 'PROMENADE  //  DEEP SPACE 9  \u00b7  THREE-DIMENSIONAL CHESS'
@@ -486,8 +484,6 @@ class Chess3D:
         self._rebuild_piece_entities()
         self._apply_camera()
         self.ambience.start()
-        if self.HOME_SCREEN:  # modes built on this front-end set HOME_SCREEN = False
-            home_padd.start(self)  # home screen (or --mode / CHESS3D_MODE straight in)
 
         if os.environ.get('CHESS3D_PROBE'):  # dev aid: print window pixels of squares
             invoke(self._probe, delay=2.0)

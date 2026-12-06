@@ -17,6 +17,7 @@ duplicating a point creates a sharp crease, everything else shades smooth.
 
 from __future__ import annotations
 
+import functools
 import math
 
 from ursina import Entity, Mesh, Vec3, color
@@ -149,15 +150,15 @@ def _lathe(parent, profile, col, segments=SEGMENTS, arc=None):
 
 
 def _lathe_mesh(profile, segments=SEGMENTS) -> Mesh:
-    holder = Entity()
-    entity = _lathe(holder, profile, color.white, segments)
-    mesh = entity.model
     from ursina import destroy
 
-    destroy(holder)
+    entity = _lathe(None, profile, color.white, segments)
+    mesh = entity.model
+    destroy(entity)
     return mesh
 
 
+@functools.cache
 def _box_mesh() -> Mesh:
     """Unit box with flat per-face normals (ursina's named 'cube' has none)."""
     faces = (
@@ -177,6 +178,11 @@ def _box_mesh() -> Mesh:
         # Winding matches the lathe meshes: viewed from outside it runs clockwise.
         tris += [base, base + 2, base + 1, base, base + 3, base + 2]
     return _make_mesh(verts, tris, norms)
+
+
+@functools.cache
+def _sphere_mesh() -> Mesh:
+    return _lathe_mesh(_sphere_profile(), 20)
 
 
 def _sphere_profile(steps=14):
@@ -270,7 +276,7 @@ def _sphere(parent, diameter, x, y, z, col, squash=(1, 1, 1)):
     return _tag(
         Entity(
             parent=parent,
-            model=_lathe_mesh(_sphere_profile(), 20),
+            model=_sphere_mesh(),
             color=col,
             position=(x, y, z),
             scale=(diameter * squash[0], diameter * squash[1], diameter * squash[2]),

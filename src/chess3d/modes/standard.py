@@ -58,7 +58,6 @@ MOVE_ROWS = 24  # full-move rows shown in the move list
 class StandardChess3D(Chess3D):
     """The 3Dc front-end re-skinned for a single standard board."""
 
-    HOME_SCREEN = False
     TITLE = 'PROMENADE // DEEP SPACE 9  STANDARD CHESS'
     TITLE_TEXT = 'PROMENADE  //  DEEP SPACE 9  ·  STANDARD CHESS'
     HELP_TITLE = 'Standard Chess - Help'
@@ -252,16 +251,6 @@ def launch_standard(
     return StandardChess3D(host_module, app=app, on_exit=on_exit)
 
 
-def launch_from_home(home_app) -> Callable[[], None]:
-    """Home-screen registry entry: run the mode on the home screen's window.
-
-    Returns the teardown callable the home screen invokes before it reopens.
-    """
-    home_app.ambience.stop()  # the mode brings its own music
-    mode = launch_standard(home_app.app, on_exit=home_app.home.show)
-
-    def teardown() -> None:
-        mode.stop()
-        home_app.ambience.start()
-
-    return teardown
+def launch_from_home(home_app):
+    """Home-screen registry entry: run on the home screen's window; returns the teardown."""
+    return launch_standard(home_app.app, on_exit=home_app.home.show).stop

@@ -4,6 +4,7 @@ import argparse
 import os
 import sys
 
+from chess3d import home_padd
 from chess3d.app import Chess3D
 from chess3d.modes import MODE_IDS
 
@@ -22,6 +23,7 @@ def main() -> None:
     # our bound update()/input() over before the engine starts.
     host = sys.modules['__main__']
     game = Chess3D(host)
+    home_padd.start(game)  # home screen, or straight into --mode / CHESS3D_MODE
     game.run()
 
 

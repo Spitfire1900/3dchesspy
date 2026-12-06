@@ -11,6 +11,7 @@ the home screen is up the 3Dc scene and HUD are stashed; ``app.input`` /
 
 from __future__ import annotations
 
+import functools
 import os
 import sys
 from math import atan, cos, degrees, radians, sin, tan
@@ -60,6 +61,7 @@ def _asset(*parts: str) -> str:
 
 
 # ---------------------------------------------------------------- textures
+@functools.cache
 def _glyph_texture(kind: str, rgb) -> Texture:
     """Tiny procedural mode glyphs: cascade of boards / one board / delta."""
     n, ss = 64, 4
@@ -87,6 +89,7 @@ def _glyph_texture(kind: str, rgb) -> Texture:
     return Texture(img.resize((n, n), Image.LANCZOS))
 
 
+@functools.cache
 def _backdrop_texture() -> Texture:
     """Aubergine-to-burgundy gradient with faint deck-plating lines."""
     w, h = 320, 200
@@ -107,6 +110,7 @@ def _backdrop_texture() -> Texture:
     return Texture(img.resize((w * 3, h * 3), Image.BILINEAR))
 
 
+@functools.cache
 def _board_texture(cells: int) -> Texture:
     """cells x cells checker built from the game's own square textures."""
     from pathlib import Path
@@ -362,6 +366,7 @@ class HomeScreen:
         self.preview: Preview | None = None
         self._stashed: list[Entity] = []
         self._teardown = None
+        self.hosted = False  # a mode other than 3Dc owns the window
         self._aspect = 0.0
         self._flash_until = 0.0
 
@@ -401,6 +406,9 @@ class HomeScreen:
             except Exception as exc:  # noqa: BLE001
                 print('mode teardown failed:', exc, file=sys.stderr)
             self._teardown = None
+        if self.hosted:
+            self.hosted = False
+            self.app.ambience.start()
         if self.active:
             self._close_ui()
         self.active = True
@@ -650,12 +658,11 @@ class HomeScreen:
         self._close_ui()
         self.active = False
         self._suspend_game()
+        if mode_id != '3dc':  # a hosted mode brings its own scene, input and music
+            self.hosted = True
+            self.app.ambience.stop()
         result = fn(self.app)
-        if mode_id == '3dc':
-            self.active = False
-        else:
-            self._teardown = result if callable(result) else None
-            self.active = False
+        self._teardown = result if callable(result) else None
 
     def _system(self, key: str) -> None:
         app = self.app
@@ -707,8 +714,17 @@ def start(app) -> None:
     host = sys.modules['__main__']
     game_input, game_update = host.input, host.update
 
-    host.input = lambda key: home.input(key) if home.active else game_input(key)
-    host.update = lambda: home.update() if home.active else game_update()
+    def route(home_fn, game_fn):
+        def handler(*args):
+            if home.active:
+                return home_fn(*args)
+            if not home.hosted:  # the stashed 3Dc game must not see a hosted mode's input
+                return game_fn(*args)
+
+        return handler
+
+    host.input = route(home.input, game_input)
+    host.update = route(home.update, game_update)
     forced = registry.requested_mode()
     if forced is None:
         home.selected = 0
@@ -716,5 +732,5 @@ def start(app) -> None:
         if want in registry.MODE_IDS:
             home.selected = registry.MODE_IDS.index(want)
         home.show()
-    elif forced != '3dc':
+    else:
         home.launch(forced)
