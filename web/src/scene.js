@@ -325,8 +325,16 @@ export class Stage {
       const positions = new Float32Array(g.positions.buffer.slice(g.positions.byteOffset, g.positions.byteOffset + g.positions.byteLength));
       const normals = new Float32Array(g.normals.buffer.slice(g.normals.byteOffset, g.normals.byteOffset + g.normals.byteLength));
       const index = new Uint32Array(g.indices.buffer.slice(g.indices.byteOffset, g.indices.byteOffset + g.indices.byteLength));
-      for (let i = 2; i < positions.length; i += 3) { positions[i] = -positions[i]; normals[i] = -normals[i]; }
-      for (let i = 0; i < index.length; i += 3) { const t = index[i + 1]; index[i + 1] = index[i + 2]; index[i + 2] = t; }
+      // Mirror into the three.js world (z -> -z).  The mirror turns pieces3d's
+      // clockwise-from-outside triangles into three.js's counter-clockwise front
+      // faces, so the winding is kept as is.  pieces3d stores its normals the way
+      // Panda's shader path expects them (Panda flips them on its handedness
+      // conversion), which in the shader's Ursina-space frame means negated.
+      for (let i = 0; i < positions.length; i += 3) {
+        positions[i + 2] = -positions[i + 2];
+        normals[i] = -normals[i];
+        normals[i + 1] = -normals[i + 1];
+      }
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
       geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
