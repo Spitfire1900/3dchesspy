@@ -148,11 +148,13 @@ CHESS3D_SMOKE=4 CHESS3D_SMOKE_SHOT=/tmp/shot.png ./dist/3dchesspy
 
 Hot-seat two-player, like the original: White and Black share the window.
 
-**Computer opponent:** open Settings and cycle *Computer opponent* through
-Off and Levels 1-8. The computer plays Black. Levels 1-2 move randomly (level 2
-prefers captures), 3-4 look one move ahead, 5-6 two and 7-8 three, with random
-mistakes that shrink as the level rises (searches are time-capped per move). Search runs on a background thread; Undo takes back both your move
-and the reply.
+**Computer opponent:** two buttons in the bottom bar, between Undo and
+Settings. *CPU* cycles Off and Levels 1-8; *As* picks the side the computer
+plays: White, Black or Both (watch it play itself). Levels 1-2 move randomly
+(level 2 prefers captures), 3-4 look one move ahead, 5-6 two and 7-8 three,
+with random mistakes that shrink as the level rises (searches are time-capped
+per move). Search runs on a background thread. Against a single-side computer,
+Undo takes back both your move and the reply.
 
 ## Development
 

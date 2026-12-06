@@ -18,6 +18,7 @@ import threading
 from functools import partial
 from math import atan, atan2, cos, degrees, hypot, radians, sin, tan
 from pathlib import Path
+from time import monotonic
 
 from panda3d.core import ColorBlendAttrib
 from PIL import Image
@@ -62,13 +63,14 @@ from chess3d.shaders import (
     set_camera_position,
     studio_shader,
 )
+from chess3d.sound import AMBIENCE_VOLUMES, VOLUMES, Ambience, SoundBank
 from chess3d.tutorial import FINISHED as TUTORIAL_FINISHED
 from chess3d.tutorial import LESSONS as TUTORIAL_LESSONS
-from chess3d.sound import AMBIENCE_VOLUMES, VOLUMES, Ambience, SoundBank
 
 # --------------------------------------------------------------- fixed camera
 # The reference look: a symmetric corner view through a moderate lens, so
 # the three boards keep near-identical perspective.  The camera never moves.
+CPU_MIN_DELAY = 0.5  # seconds before the computer plays its move
 CAM_CENTER = Vec3(0.83, 2.89, 8.16)
 CAM_YAW = 220.5
 CAM_PITCH = 24.0
@@ -352,6 +354,18 @@ def _icon_texture(name: str) -> Texture:
         d.arc((c - 11 * ss, c - 19 * ss, c + 11 * ss, c + 3 * ss), 180, 90, fill=white, width=w)
         d.line((c, c + 3 * ss, c, c + 8 * ss), fill=white, width=w)
         d.ellipse((c - 3 * ss, c + 14 * ss, c + 4 * ss, c + 21 * ss), fill=white)
+    elif name == 'cpu':  # a chip: body, core and pins on every side
+        d.rectangle((c - 17 * ss, c - 17 * ss, c + 17 * ss, c + 17 * ss), outline=white, width=w)
+        d.rectangle((c - 7 * ss, c - 7 * ss, c + 7 * ss, c + 7 * ss), fill=white)
+        for k in (-9, 0, 9):
+            d.line((c + k * ss, c - 27 * ss, c + k * ss, c - 17 * ss), fill=white, width=4 * ss)
+            d.line((c + k * ss, c + 17 * ss, c + k * ss, c + 27 * ss), fill=white, width=4 * ss)
+            d.line((c - 27 * ss, c + k * ss, c - 17 * ss, c + k * ss), fill=white, width=4 * ss)
+            d.line((c + 17 * ss, c + k * ss, c + 27 * ss, c + k * ss), fill=white, width=4 * ss)
+    elif name == 'side':  # a disc, half light and half dark: which colour the CPU plays
+        box = (c - 25 * ss, c - 25 * ss, c + 25 * ss, c + 25 * ss)
+        d.ellipse(box, outline=white, width=w)
+        d.pieslice(box, 90, 270, fill=white)
     elif name == 'quit':
         d.rectangle((c - 24 * ss, c - 24 * ss, c + 4 * ss, c + 24 * ss), outline=white, width=w)
         d.line((c - 4 * ss, c, c + 26 * ss, c), fill=white, width=w)
@@ -404,13 +418,14 @@ class Chess3D:
         self.inspected: Piece | None = None  # enemy piece being looked at (no moves)
         self.selected_moves: dict[tuple, Move] = {}
         self.pending_promotion: Move | None = None
-        self.cpu_level: Level | None = None  # None = two humans; CPU always plays Black
-        self.cpu_color = Color.BLACK
+        self.cpu_level: Level | None = None  # None = computer off (two humans)
+        self.cpu_sides: tuple[Color, ...] = (Color.BLACK,)  # colours the computer plays
         self.tutorial: int | None = None  # lesson index while the tutorial runs
         self._tut_wait = False  # lesson solved; waiting for the player to press Next
         self._cpu_job = 0  # bumped to discard a search that is no longer wanted
         self._cpu_result: list = []  # [(job, choice)] filled by the worker thread
         self._cpu_busy = False
+        self._cpu_started = 0.0
         self.piece_entities: dict[int, Entity] = {}
         self._pulse = 0.0
         self._cycle_spot: Vec2 | None = None
@@ -1122,7 +1137,7 @@ class Chess3D:
             scale=(0.032, 0.032),
             position=(x - width / 2 + 0.034, 0, -0.01),
         )
-        Text(
+        button.label = Text(
             parent=parent,
             text=label,
             origin=(-0.5, 0),
@@ -1130,7 +1145,12 @@ class Chess3D:
             scale=1.05,
             color=TEXT_MAIN,
         )
-        silent = on_click in (self._on_undo, self._on_new_game)
+        silent = on_click in (
+            self._on_undo,
+            self._on_new_game,
+            self._cycle_cpu_level,
+            self._cycle_cpu_side,
+        )
         button.on_click = on_click if silent else partial(self._clicked, on_click)
         return button
 
@@ -1150,19 +1170,29 @@ class Chess3D:
                 )
             self._glyph(parent, x, 0, 0.011)
 
-        left_bar = self._panel(Vec2(left.x + 0.03 + 0.676 / 2, -0.449), (0.676, 0.056))
-        self._bar_button(left_bar, 'New Game', 'refresh', -0.225, 0.215, self._on_new_game)
-        divider(left_bar, -0.112)
-        self._bar_button(left_bar, 'Undo', 'undo', -0.015, 0.18, self._on_undo)
-        divider(left_bar, 0.078)
-        self._bar_button(left_bar, 'Settings', 'gear', 0.2, 0.22, self._toggle_settings)
+        # Widths are tight on purpose: at the 960x600 minimum window the UI is
+        # 1.6 wide, and both bars (plus gutters) must fit side by side.
+        left_bar = self._panel(Vec2(left.x + 0.03 + 0.9 / 2, -0.449), (0.9, 0.056))
+        self._bar_button(left_bar, 'New Game', 'refresh', -0.355, 0.19, self._on_new_game)
+        divider(left_bar, -0.26)
+        self._bar_button(left_bar, 'Undo', 'undo', -0.19, 0.14, self._on_undo)
+        divider(left_bar, -0.12)
+        self.cpu_level_button = self._bar_button(
+            left_bar, 'CPU Off', 'cpu', -0.025, 0.19, self._cycle_cpu_level
+        )
+        divider(left_bar, 0.07)
+        self.cpu_side_button = self._bar_button(
+            left_bar, 'As Black', 'side', 0.165, 0.19, self._cycle_cpu_side
+        )
+        divider(left_bar, 0.26)
+        self._bar_button(left_bar, 'Settings', 'gear', 0.355, 0.19, self._toggle_settings)
 
-        right_bar = self._panel(Vec2(right.x - 0.03 - 0.74 / 2, -0.449), (0.74, 0.056))
-        self._bar_button(right_bar, 'Tutorial', 'help', -0.245, 0.23, self._tut_start)
-        divider(right_bar, -0.125)
-        self._bar_button(right_bar, 'Help', 'help', 0.0, 0.2, self._toggle_help)
-        divider(right_bar, 0.125)
-        self._bar_button(right_bar, 'Quit', 'quit', 0.245, 0.2, application.quit)
+        right_bar = self._panel(Vec2(right.x - 0.03 - 0.5 / 2, -0.449), (0.5, 0.056))
+        self._bar_button(right_bar, 'Tutorial', 'help', -0.155, 0.19, self._tut_start)
+        divider(right_bar, -0.06)
+        self._bar_button(right_bar, 'Help', 'help', 0.02, 0.16, self._toggle_help)
+        divider(right_bar, 0.1)
+        self._bar_button(right_bar, 'Quit', 'quit', 0.175, 0.15, application.quit)
 
     def _build_settings(self) -> None:
         self.settings = {
@@ -1172,9 +1202,8 @@ class Chess3D:
             'guides': True,
             'glow': True,
         }
-        self.settings_panel = self._panel(Vec2(0, 0.02), (0.56, 0.62), alpha=244)
+        self.settings_panel = self._panel(Vec2(0, 0.02), (0.56, 0.54), alpha=244)
         rows = (
-            ('cpu', 'Computer opponent'),
             ('sound', 'Sound effects'),
             ('volume', 'Volume'),
             ('music', 'Ambient music'),
@@ -1185,7 +1214,7 @@ class Chess3D:
         )
         self.settings_buttons = {}
         for i, (key, label) in enumerate(rows):
-            y = 0.25 - i * 0.06
+            y = 0.21 - i * 0.06
             Text(
                 parent=self.settings_panel,
                 text=label,
@@ -1201,13 +1230,7 @@ class Chess3D:
                 position=(0.17, y),
                 color=BUTTON_ON,
             )
-            if key == 'cpu':
-                button.text = 'Off'
-                button.color = BUTTON_OFF
-                button.scale = (0.14, 0.045)
-                button.x = 0.16
-                button.on_click = self._cycle_cpu
-            elif key == 'volume':
+            if key == 'volume':
                 button.text = f'{round(self.sound.volume * 100)}%'
                 button.on_click = self._cycle_volume
             elif key == 'music_volume':
@@ -1221,7 +1244,7 @@ class Chess3D:
             text='Close',
             color=BUTTON_FILL,
             scale=(0.2, 0.045),
-            position=(0, -0.275),
+            position=(0, -0.235),
         )
         close.text_entity.color = TEXT_MAIN
         close.on_click = self._toggle_settings
@@ -1230,14 +1253,30 @@ class Chess3D:
     def _toggle_settings(self) -> None:
         self.settings_panel.enabled = not self.settings_panel.enabled
 
-    def _cycle_cpu(self) -> None:
+    # ------------------------------------------------------------ computer
+
+    SIDE_CHOICES = (
+        ('White', (Color.WHITE,)),
+        ('Black', (Color.BLACK,)),
+        ('Both', (Color.WHITE, Color.BLACK)),
+    )
+
+    def _cycle_cpu_level(self) -> None:
         """Off -> level 1 .. 8 -> Off."""
         options = (None, *CPU_LEVELS)
-        i = options.index(self.cpu_level)
-        self.cpu_level = options[(i + 1) % len(options)]
-        button = self.settings_buttons['cpu']
-        button.text = f'Level {self.cpu_level.name}' if self.cpu_level else 'Off'
-        button.color = BUTTON_ON if self.cpu_level else BUTTON_OFF
+        self.cpu_level = options[(options.index(self.cpu_level) + 1) % len(options)]
+        self._cpu_changed()
+
+    def _cycle_cpu_side(self) -> None:
+        sides = [value for _, value in self.SIDE_CHOICES]
+        self.cpu_sides = sides[(sides.index(self.cpu_sides) + 1) % len(sides)]
+        self._cpu_changed()
+
+    def _cpu_changed(self) -> None:
+        name = next(n for n, value in self.SIDE_CHOICES if value == self.cpu_sides)
+        level = f'CPU Lv {self.cpu_level.name}' if self.cpu_level else 'CPU Off'
+        self.cpu_level_button.label.text = level
+        self.cpu_side_button.label.text = f'As {name}'
         self.sound.play('ui_click')
         self._cpu_cancel()
         self._cpu_maybe_move()
@@ -1376,11 +1415,12 @@ class Chess3D:
             or self.tutorial is not None
             or self._cpu_busy
             or game.state is not GameState.PLAYING
-            or game.to_move is not self.cpu_color
+            or game.to_move not in self.cpu_sides
         ):
             return
         self._clear_selection()
         self._cpu_busy = True
+        self._cpu_started = monotonic()
         job, level = self._cpu_job, self.cpu_level
         snap = cpu_snapshot(game)
 
@@ -1395,7 +1435,8 @@ class Chess3D:
         self._sync()
 
     def _cpu_poll(self) -> None:
-        if not self._cpu_result:
+        # Hold each reply for a beat so computer-vs-computer games are watchable.
+        if not self._cpu_result or monotonic() - self._cpu_started < CPU_MIN_DELAY:
             return
         job, choice = self._cpu_result.pop(0)
         if job != self._cpu_job:
@@ -1997,7 +2038,13 @@ class Chess3D:
         if self.pending_promotion is not None or self._cpu_busy or self.tutorial is not None:
             return
         # Against the computer, undo takes back the reply and your own move.
-        steps = 2 if self.cpu_level and self.game.to_move is not self.cpu_color else 1
+        steps = (
+            2
+            if self.cpu_level
+            and len(self.cpu_sides) == 1
+            and self.game.to_move not in self.cpu_sides
+            else 1
+        )
         undone = False
         for _ in range(steps):
             if self.game.history and self.game.undo_move():
