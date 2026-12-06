@@ -151,6 +151,9 @@ class _Driver(Entity):
 class StarTrekChess(Chess3D):
     """Tri-D front-end: subclasses the 3Dc one, replacing geometry and HUD pieces."""
 
+    # the 3Dc light beams assume its level spacing, so that option is not offered here
+    SETTINGS_ROWS = tuple(row for row in Chess3D.SETTINGS_ROWS if row[0] != 'guides')
+
     def __init__(self, on_exit=None) -> None:  # noqa: D107 - deliberately no super().__init__
         self.on_exit = on_exit
         self.game = TriDGame()
@@ -552,17 +555,7 @@ class StarTrekChess(Chess3D):
         self.lesson_panel = Entity(parent=camera.ui, enabled=False)
         self._build_help()
         self._build_settings()
-        self._drop_guide_beams_setting()
         self._anchor_ui()
-
-    def _drop_guide_beams_setting(self) -> None:
-        """The 3Dc light beams assume its level spacing; hide that option here."""
-        self.settings['guides'] = False
-        button = self.settings_buttons.pop('guides')
-        row_y = button.y
-        for child in list(self.settings_panel.children):
-            if child is button or (isinstance(child, Text) and abs(child.y - row_y) < 1e-6):
-                destroy(child)
 
     def _toggle_lesson(self) -> None:
         self.lesson_panel.enabled = False
@@ -742,7 +735,7 @@ class StarTrekChess(Chess3D):
     def _update_piece_card(self) -> None:
         piece = self.selected or self.inspected
         if piece is None:
-            self.card_title.text = ''
+            self.card_title.text = 'Click a piece'
             self.card_side.text = ''
             self.card_hint.text = ''
             self.card_preview.enabled = False

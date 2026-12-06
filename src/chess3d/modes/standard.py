@@ -136,7 +136,7 @@ class StandardChess3D(Chess3D):
         bar = self._panel(Vec2(right.x - 0.03 - 0.5 / 2, -0.449), (0.5, 0.056))
         self._bar_button(bar, 'Help', 'help', -0.155, 0.16, self._toggle_help)
         divider(bar, -0.07)
-        self._bar_button(bar, 'Menu', 'refresh', 0.0, 0.14, self._leave)
+        self._bar_button(bar, 'Menu', 'home', 0.0, 0.14, self._leave)
         divider(bar, 0.08)
         self._bar_button(bar, 'Quit', 'quit', 0.17, 0.14, self._quit)
 

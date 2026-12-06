@@ -38,11 +38,12 @@ from ursina.shaders.unlit_shader import unlit_shader
 from chess3d import modes as registry
 from chess3d.engine import Color, Game, PieceType
 
+MIN_ASPECT = 1.5  # layout is designed for 3:2 and wider
 PV_W, PV_H = 1024, 512  # preview buffer; shown at a 2:1 viewport
 ROW_PITCH, ROW_H = 0.11, 0.098
 SYS_PITCH, SYS_H = 0.066, 0.058
 SYSTEM_ROWS = (
-    ('tutorial', 'Tutorial', 'help'),
+    ('tutorial', 'Tutorial', 'lesson'),
     ('help', 'Help', 'help'),
     ('settings', 'Settings', 'gear'),
     ('quit', 'Quit', 'quit'),
@@ -160,7 +161,7 @@ class Preview:
         self.rig = {
             '3dc': dict(yaw=220.5, pitch=24.0, dist=50.0, fov=23, lift=2.6, sway=14.0),
             'standard': dict(yaw=205.0, pitch=34.0, dist=21.0, fov=24, lift=0.2, sway=24.0),
-            'startrek': dict(yaw=215.0, pitch=26.0, dist=34.0, fov=27, lift=1.8, sway=22.0),
+            'startrek': dict(yaw=215.0, pitch=26.0, dist=36.0, fov=27, lift=1.0, sway=22.0),
         }
 
     # -- building blocks (kept tiny; the look matches the game's board frame)
@@ -299,6 +300,7 @@ class Preview:
                     self._piece(stage, k, Color.WHITE if lv != 1 else Color.BLACK,
                                 i - 1.5, lv * gap, -1.5 + (lv % 2) * 3, scale=1.1)  # fmt: skip
             self._backdrop(stage, (214, 52, 66), 30)
+            stage.y = -4.0  # centre the 0-10 high stack on the camera target
         return stage
 
     def show(self, mode_id: str) -> None:
@@ -397,6 +399,7 @@ class HomeScreen:
         self.active = False
         self.app._apply_camera()
         self.app._relayout()
+        self.app._update_minimaps()  # their piece dots start hidden until first refreshed
 
     # ------------------------------------------------------------ show / hide
     def show(self) -> None:
@@ -437,10 +440,14 @@ class HomeScreen:
         )
 
         app = self.app
-        a = self._aspect = window.aspect_ratio
+        real = self._aspect = window.aspect_ratio
+        a = max(real, MIN_ASPECT)  # narrower windows shrink the whole layout (letterboxed)
         W = a / 2
         self.root = root = Entity(parent=camera.ui)
-        Entity(parent=root, model='quad', texture=_backdrop_texture(), scale=(a + 0.1, 1.05), z=2)
+        self.backdrop = Entity(parent=root, model='quad', texture=_backdrop_texture(), z=2,
+                               scale=(real + 0.1, 1.05))  # fmt: skip
+        self.stage_ui = stage_ui = Entity(parent=root, scale=real / a if real < a else 1.0)
+        root = stage_ui
 
         # Header
         hx = -W + 0.05
@@ -524,7 +531,7 @@ class HomeScreen:
                                position=(left + 0.135, -ih / 2 + 0.045, -0.03), scale=1.1,
                                color=color.rgb32(36, 10, 22))  # fmt: skip
         self.spec_texts: list[tuple[Text, Text]] = []
-        sx = rw * 0.08
+        sx = rw / 2 - 0.40  # spec column hugs the right edge, clear of the title
         for k in range(4):
             sy = ih / 2 - 0.05 - k * 0.043
             lab = Text(parent=ip, text='', origin=(-0.5, 0), position=(sx, sy, -0.01), scale=0.8,
@@ -532,8 +539,8 @@ class HomeScreen:
             val = Text(parent=ip, text='', origin=(-0.5, 0), position=(sx + 0.17, sy, -0.01), scale=1.1,
                        color=TEXT_MAIN)  # fmt: skip
             self.spec_texts.append((lab, val))
-        Entity(parent=ip, model='quad', color=color.rgba32(*BRASS_RGB, 150),
-               scale=(0.002, ih - 0.1), position=(sx - 0.03, 0, -0.01))  # fmt: skip
+        self.spec_rule = Entity(parent=ip, model='quad', color=color.rgba32(*BRASS_RGB, 150),
+                                scale=(0.002, ih - 0.1), position=(sx - 0.03, 0, -0.01))  # fmt: skip
 
         self.hint = Text(parent=root,
                          text='UP / DOWN  select      ENTER  launch      1-3  jump      ESC  quit',
@@ -604,6 +611,7 @@ class HomeScreen:
         if mode is not None:
             state = mode.availability()
             self.i_title.text = mode.title
+            self.i_title.scale = 2.5 if len(mode.title) <= 14 else 2.1
             self.i_tag.text = mode.tagline
             for (lab, val), (name, value) in zip(self.spec_texts, mode.specs, strict=False):
                 lab.text, val.text = name, value
@@ -616,6 +624,7 @@ class HomeScreen:
                 'LAUNCH   [ENTER]' if state == registry.READY else 'PREVIEW   [ENTER]'
             )
             self.pv_name.text = mode.title.upper()
+            self.spec_rule.enabled = True
             self.preview.show(mode.id)
         else:
             info = {
@@ -625,9 +634,11 @@ class HomeScreen:
                 'quit': ('Quit', 'Leave the station.', None),
             }[key]
             self.i_title.text, self.i_tag.text = info[0], info[1]
+            self.i_title.scale = 2.5
             for lab, val in self.spec_texts:
                 lab.text = val.text = ''
             self.i_status.text = ''
+            self.spec_rule.enabled = False
             self.launch_lbl.text = 'QUIT   [ENTER]' if key == 'quit' else 'OPEN   [ENTER]'
             if info[2]:
                 self.pv_name.text = '3DC'

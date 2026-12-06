@@ -355,6 +355,30 @@ def _icon_texture(name: str) -> Texture:
         d.arc((c - 11 * ss, c - 19 * ss, c + 11 * ss, c + 3 * ss), 180, 90, fill=white, width=w)
         d.line((c, c + 3 * ss, c, c + 8 * ss), fill=white, width=w)
         d.ellipse((c - 3 * ss, c + 14 * ss, c + 4 * ss, c + 21 * ss), fill=white)
+    elif name == 'lesson':  # a play triangle in a ring: start a guided lesson
+        d.ellipse(
+            (c - 27 * ss, c - 27 * ss, c + 27 * ss, c + 27 * ss),
+            outline=(210, 150, 70, 255),
+            width=w,
+        )
+        d.polygon(
+            [(c - 8 * ss, c - 14 * ss), (c - 8 * ss, c + 14 * ss), (c + 15 * ss, c)], fill=white
+        )
+    elif name == 'home':  # a house: back to the home screen
+        d.polygon(
+            [
+                (c, c - 25 * ss),
+                (c + 26 * ss, c - 2 * ss),
+                (c + 17 * ss, c - 2 * ss),
+                (c + 17 * ss, c + 22 * ss),
+                (c - 17 * ss, c + 22 * ss),
+                (c - 17 * ss, c - 2 * ss),
+                (c - 26 * ss, c - 2 * ss),
+            ],
+            outline=white,
+            width=w,
+        )
+        d.rectangle((c - 6 * ss, c + 6 * ss, c + 6 * ss, c + 22 * ss), fill=white)
     elif name == 'cpu':  # a chip: body, core and pins on every side
         d.rectangle((c - 17 * ss, c - 17 * ss, c + 17 * ss, c + 17 * ss), outline=white, width=w)
         d.rectangle((c - 7 * ss, c - 7 * ss, c + 7 * ss, c + 7 * ss), fill=white)
@@ -1226,12 +1250,14 @@ class Chess3D:
         self._build_right_bar(right, divider)
 
     def _build_right_bar(self, right: Vec2, divider) -> None:
-        right_bar = self._panel(Vec2(right.x - 0.03 - 0.5 / 2, -0.449), (0.5, 0.056))
-        self._bar_button(right_bar, 'Tutorial', 'help', -0.155, 0.19, self._tut_start)
-        divider(right_bar, -0.06)
-        self._bar_button(right_bar, 'Help', 'help', 0.02, 0.16, self._toggle_help)
-        divider(right_bar, 0.1)
-        self._bar_button(right_bar, 'Quit', 'quit', 0.175, 0.15, application.quit)
+        right_bar = self._panel(Vec2(right.x - 0.03 - 0.66 / 2, -0.449), (0.66, 0.056))
+        self._bar_button(right_bar, 'Tutorial', 'lesson', -0.245, 0.19, self._tut_start)
+        divider(right_bar, -0.145)
+        self._bar_button(right_bar, 'Help', 'help', -0.07, 0.15, self._toggle_help)
+        divider(right_bar, 0.005)
+        self._bar_button(right_bar, 'Menu', 'home', 0.08, 0.14, self._leave)
+        divider(right_bar, 0.16)
+        self._bar_button(right_bar, 'Quit', 'quit', 0.245, 0.14, application.quit)
 
     def _build_settings(self) -> None:
         self.settings = {
@@ -2163,7 +2189,7 @@ class Chess3D:
     def _update_piece_card(self) -> None:
         piece = self.selected or self.inspected
         if piece is None:
-            self.card_title.text = ''
+            self.card_title.text = 'Click a piece'
             self.card_title.color = TEXT_MAIN
             self.card_side.text = ''
             self.card_hint.text = ''
