@@ -36,6 +36,15 @@ Clicking a piece shows neon guiding highlights (they breathe gently):
 * **gold** — destinations on another board,
 * **red halo** — capturable pieces.
 
+### Tutorial
+
+The **Tutorial** button (bottom right) runs seven short hands-on lessons: pawn,
+rook, bishop, knight, moving between boards, the queen and giving check. Each
+lesson sets up a tiny position, tells you the goal, and lets you retry wrong
+moves (they are taken back). Skip a lesson or leave at any time; Esc or New Game
+exits. Lessons live in `src/chess3d/tutorial.py` and are tested for
+solvability in `tests/test_tutorial.py`.
+
 ### New-player help
 
 Nothing gets in the way of starting a game; the help is there when you want it.
@@ -138,6 +147,12 @@ CHESS3D_SMOKE=4 CHESS3D_SMOKE_SHOT=/tmp/shot.png ./dist/3dchesspy
 | Quit | **Esc** or the **Quit** button |
 
 Hot-seat two-player, like the original: White and Black share the window.
+
+**Computer opponent:** open Settings and cycle *Computer opponent* through
+Off and Levels 1-8. The computer plays Black. Levels 1-2 move randomly (level 2
+prefers captures), 3-4 look one move ahead, 5-6 two and 7-8 three, with random
+mistakes that shrink as the level rises (searches are time-capped per move). Search runs on a background thread; Undo takes back both your move
+and the reply.
 
 ## Development
 

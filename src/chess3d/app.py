@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 from functools import partial
 from math import atan, atan2, cos, degrees, hypot, radians, sin, tan
 from pathlib import Path
@@ -42,6 +43,10 @@ from ursina import (
 from ursina.prefabs.sky import Sky
 from ursina.shaders.unlit_shader import unlit_shader
 
+from chess3d.ai import LEVELS as CPU_LEVELS
+from chess3d.ai import Level
+from chess3d.ai import choose_move as cpu_choose_move
+from chess3d.ai import snapshot as cpu_snapshot
 from chess3d.engine import PROMOTABLE, Color, Game, GameState, Move, MoveKind, Piece, PieceType
 from chess3d.guide import (
     HELP_SECTIONS,
@@ -57,6 +62,8 @@ from chess3d.shaders import (
     set_camera_position,
     studio_shader,
 )
+from chess3d.tutorial import FINISHED as TUTORIAL_FINISHED
+from chess3d.tutorial import LESSONS as TUTORIAL_LESSONS
 from chess3d.sound import AMBIENCE_VOLUMES, VOLUMES, Ambience, SoundBank
 
 # --------------------------------------------------------------- fixed camera
@@ -397,6 +404,13 @@ class Chess3D:
         self.inspected: Piece | None = None  # enemy piece being looked at (no moves)
         self.selected_moves: dict[tuple, Move] = {}
         self.pending_promotion: Move | None = None
+        self.cpu_level: Level | None = None  # None = two humans; CPU always plays Black
+        self.cpu_color = Color.BLACK
+        self.tutorial: int | None = None  # lesson index while the tutorial runs
+        self._tut_wait = False  # lesson solved; waiting for the player to press Next
+        self._cpu_job = 0  # bumped to discard a search that is no longer wanted
+        self._cpu_result: list = []  # [(job, choice)] filled by the worker thread
+        self._cpu_busy = False
         self.piece_entities: dict[int, Entity] = {}
         self._pulse = 0.0
         self._cycle_spot: Vec2 | None = None
@@ -823,6 +837,7 @@ class Chess3D:
             button.on_click = partial(self._choose_promotion, piece_type)
         self.promo_panel.enabled = False
 
+        self._build_tutorial()
         self._build_lesson()
         self._build_help()
         self._build_settings()
@@ -1142,10 +1157,12 @@ class Chess3D:
         divider(left_bar, 0.078)
         self._bar_button(left_bar, 'Settings', 'gear', 0.2, 0.22, self._toggle_settings)
 
-        right_bar = self._panel(Vec2(right.x - 0.03 - 0.492 / 2, -0.449), (0.492, 0.056))
-        self._bar_button(right_bar, 'Help', 'help', -0.12, 0.2, self._toggle_help)
-        divider(right_bar, 0.0)
-        self._bar_button(right_bar, 'Quit', 'quit', 0.12, 0.2, application.quit)
+        right_bar = self._panel(Vec2(right.x - 0.03 - 0.74 / 2, -0.449), (0.74, 0.056))
+        self._bar_button(right_bar, 'Tutorial', 'help', -0.245, 0.23, self._tut_start)
+        divider(right_bar, -0.125)
+        self._bar_button(right_bar, 'Help', 'help', 0.0, 0.2, self._toggle_help)
+        divider(right_bar, 0.125)
+        self._bar_button(right_bar, 'Quit', 'quit', 0.245, 0.2, application.quit)
 
     def _build_settings(self) -> None:
         self.settings = {
@@ -1155,8 +1172,9 @@ class Chess3D:
             'guides': True,
             'glow': True,
         }
-        self.settings_panel = self._panel(Vec2(0, 0.02), (0.56, 0.54), alpha=244)
+        self.settings_panel = self._panel(Vec2(0, 0.02), (0.56, 0.62), alpha=244)
         rows = (
+            ('cpu', 'Computer opponent'),
             ('sound', 'Sound effects'),
             ('volume', 'Volume'),
             ('music', 'Ambient music'),
@@ -1167,7 +1185,7 @@ class Chess3D:
         )
         self.settings_buttons = {}
         for i, (key, label) in enumerate(rows):
-            y = 0.21 - i * 0.06
+            y = 0.25 - i * 0.06
             Text(
                 parent=self.settings_panel,
                 text=label,
@@ -1183,7 +1201,13 @@ class Chess3D:
                 position=(0.17, y),
                 color=BUTTON_ON,
             )
-            if key == 'volume':
+            if key == 'cpu':
+                button.text = 'Off'
+                button.color = BUTTON_OFF
+                button.scale = (0.14, 0.045)
+                button.x = 0.16
+                button.on_click = self._cycle_cpu
+            elif key == 'volume':
                 button.text = f'{round(self.sound.volume * 100)}%'
                 button.on_click = self._cycle_volume
             elif key == 'music_volume':
@@ -1197,7 +1221,7 @@ class Chess3D:
             text='Close',
             color=BUTTON_FILL,
             scale=(0.2, 0.045),
-            position=(0, -0.235),
+            position=(0, -0.275),
         )
         close.text_entity.color = TEXT_MAIN
         close.on_click = self._toggle_settings
@@ -1205,6 +1229,186 @@ class Chess3D:
 
     def _toggle_settings(self) -> None:
         self.settings_panel.enabled = not self.settings_panel.enabled
+
+    def _cycle_cpu(self) -> None:
+        """Off -> level 1 .. 8 -> Off."""
+        options = (None, *CPU_LEVELS)
+        i = options.index(self.cpu_level)
+        self.cpu_level = options[(i + 1) % len(options)]
+        button = self.settings_buttons['cpu']
+        button.text = f'Level {self.cpu_level.name}' if self.cpu_level else 'Off'
+        button.color = BUTTON_ON if self.cpu_level else BUTTON_OFF
+        self.sound.play('ui_click')
+        self._cpu_cancel()
+        self._cpu_maybe_move()
+
+    # ------------------------------------------------------------ tutorial
+
+    def _build_tutorial(self) -> None:
+        """Coach panel, top centre; hidden unless the tutorial is running."""
+        w, h = 0.92, 0.25
+        panel = self._panel(Vec2(0, 0.305), (w, h), alpha=238)
+        self.tut_panel = panel
+        left_x = -w / 2 + 0.03
+        self.tut_title = Text(
+            parent=panel,
+            text='',
+            origin=(-0.5, 0.5),
+            position=(left_x, h / 2 - 0.02),
+            scale=1.25,
+            color=BRASS_TEXT,
+        )
+        self.tut_progress = Text(
+            parent=panel,
+            text='',
+            origin=(0.5, 0.5),
+            position=(w / 2 - 0.03, h / 2 - 0.028),
+            scale=0.85,
+            color=TEXT_DIM,
+        )
+        self.tut_body = Text(
+            parent=panel,
+            text='',
+            origin=(-0.5, 0.5),
+            position=(left_x, h / 2 - 0.07),
+            scale=0.78,
+            color=TEXT_MAIN,
+        )
+        self.tut_feedback = Text(
+            parent=panel,
+            text='',
+            origin=(-0.5, 0.5),
+            position=(left_x, -h / 2 + 0.085),
+            scale=0.8,
+            color=TEXT_MAIN,
+        )
+
+        def button(label, x, width, handler):
+            b = Button(
+                parent=panel,
+                text=label,
+                scale=(width, 0.04),
+                position=(x, -h / 2 + 0.035),
+                color=BUTTON_FILL,
+            )
+            b.text_entity.color = TEXT_MAIN
+            b.on_click = partial(self._clicked, handler)
+            return b
+
+        self.tut_exit_btn = button('Exit tutorial', left_x + 0.11, 0.22, self._tut_exit)
+        self.tut_skip_btn = button('Skip lesson', w / 2 - 0.13, 0.2, self._tut_next)
+        self.tut_next_btn = button('Next', w / 2 - 0.13, 0.2, self._tut_next)
+        self.tut_next_btn.color = BUTTON_ON
+        panel.enabled = False
+
+    def _tut_start(self) -> None:
+        self._cpu_cancel()
+        if self.pending_promotion is not None:
+            self.promo_panel.enabled = False
+            self.pending_promotion = None
+        for panel in (self.help_panel, self.settings_panel, self.lesson_panel):
+            panel.enabled = False
+        self.tut_panel.enabled = True
+        self._tut_load(0)
+
+    def _tut_load(self, index: int) -> None:
+        self.tutorial = index
+        self._tut_wait = False
+        TUTORIAL_LESSONS[index].setup(self.game)
+        self._rebuild_piece_entities()
+        self._sync()
+        lesson = TUTORIAL_LESSONS[index]
+        self.tut_title.text = lesson.title
+        self.tut_progress.text = f'Lesson {index + 1} of {len(TUTORIAL_LESSONS)}'
+        self.tut_body.text = '\n'.join(lesson.text)
+        self.tut_feedback.text = ''
+        self.tut_feedback.color = TEXT_MAIN
+        self.tut_next_btn.enabled = False
+        self.tut_skip_btn.enabled = True
+        self.tut_skip_btn.text = 'Skip lesson'
+
+    def _tut_next(self) -> None:
+        if self.tutorial is None:
+            return
+        if self.tutorial + 1 < len(TUTORIAL_LESSONS):
+            self._tut_load(self.tutorial + 1)
+        else:
+            self._tut_exit()
+
+    def _tut_exit(self) -> None:
+        self.tutorial = None
+        self._tut_wait = False
+        self.tut_panel.enabled = False
+        self._on_new_game()
+
+    def _tut_after_move(self, move: Move) -> None:
+        """Judge a move made during the tutorial (called after it was applied)."""
+        lesson = TUTORIAL_LESSONS[self.tutorial]
+        if lesson.goal(self.game, move):
+            self._tut_wait = True
+            last = self.tutorial + 1 >= len(TUTORIAL_LESSONS)
+            self.tut_feedback.text = lesson.done
+            self.tut_feedback.color = color.rgb32(150, 235, 160)
+            self.tut_skip_btn.enabled = False
+            self.tut_next_btn.text = 'Finish' if last else 'Next'
+            self.tut_next_btn.enabled = True
+            if last:
+                self.tut_body.text = '\n'.join(TUTORIAL_FINISHED)
+                self.tut_title.text = 'Tutorial complete'
+            return
+        self.game.undo_move()  # wrong answer: put it back and let them retry
+        self.tut_feedback.text = lesson.retry
+        self.tut_feedback.color = color.rgb32(255, 200, 120)
+        self._sync()
+
+    # ------------------------------------------------------------ computer
+
+    def _cpu_cancel(self) -> None:
+        self._cpu_job += 1
+        self._cpu_busy = False
+        self._cpu_result.clear()
+
+    def _cpu_maybe_move(self) -> None:
+        """Start a background search when it is the computer's turn."""
+        game = self.game
+        if (
+            self.cpu_level is None
+            or self.tutorial is not None
+            or self._cpu_busy
+            or game.state is not GameState.PLAYING
+            or game.to_move is not self.cpu_color
+        ):
+            return
+        self._clear_selection()
+        self._cpu_busy = True
+        job, level = self._cpu_job, self.cpu_level
+        snap = cpu_snapshot(game)
+
+        def work() -> None:
+            try:
+                choice = cpu_choose_move(snap, level)
+            except Exception:  # noqa: BLE001 - never wedge the game on an AI bug
+                choice = None
+            self._cpu_result.append((job, choice))
+
+        threading.Thread(target=work, daemon=True).start()
+        self._sync()
+
+    def _cpu_poll(self) -> None:
+        if not self._cpu_result:
+            return
+        job, choice = self._cpu_result.pop(0)
+        if job != self._cpu_job:
+            return
+        self._cpu_busy = False
+        if choice is None:
+            self._sync()
+            return
+        frm, to, promo = choice
+        piece = self.game.grid.get(frm)
+        move = self.game.find_move(piece, to) if piece is not None else None
+        if move is not None:
+            self._play_move(move, promotion=promo)
 
     def _cycle_volume(self) -> None:
         i = min(range(len(VOLUMES)), key=lambda k: abs(VOLUMES[k] - self.sound.volume))
@@ -1520,6 +1724,8 @@ class Chess3D:
                 self._toggle_settings()
             elif self.help_panel.enabled:
                 self._toggle_help()
+            elif self.tutorial is not None:
+                self._tut_exit()
             else:
                 application.quit()
 
@@ -1605,7 +1811,12 @@ class Chess3D:
         self._update_piece_card()
 
     def _handle_click(self, hovered, through: bool = False) -> None:
-        if self.pending_promotion is not None or self._modal_open():
+        if (
+            self.pending_promotion is not None
+            or self._modal_open()
+            or self._cpu_busy
+            or self._tut_wait
+        ):
             return  # promotion picker, help, lessons and settings are modal
         if hovered is None:
             if self.selected is not None:
@@ -1759,6 +1970,10 @@ class Chess3D:
         else:
             event = 'move_cross' if cross else 'move'
         self.sound.play(event)
+        if self.tutorial is not None:
+            self._tut_after_move(move)
+            return
+        self._cpu_maybe_move()
 
     def _clear_selection(self) -> None:
         if self.selected is not None:
@@ -1779,16 +1994,29 @@ class Chess3D:
         self._update_minimaps()
 
     def _on_undo(self) -> None:
-        if self.pending_promotion is not None:
+        if self.pending_promotion is not None or self._cpu_busy or self.tutorial is not None:
             return
-        if self.game.undo_move():
+        # Against the computer, undo takes back the reply and your own move.
+        steps = 2 if self.cpu_level and self.game.to_move is not self.cpu_color else 1
+        undone = False
+        for _ in range(steps):
+            if self.game.history and self.game.undo_move():
+                undone = True
+        if undone:
+            self._clear_selection()
             self._sync()
             self.sound.play('undo')
+            self._cpu_maybe_move()
 
     def _on_new_game(self) -> None:
+        if self.tutorial is not None:
+            self.tutorial = None
+            self._tut_wait = False
+            self.tut_panel.enabled = False
         if self.pending_promotion is not None:
             self.promo_panel.enabled = False
             self.pending_promotion = None
+        self._cpu_cancel()
         self.game.reset()
         self._rebuild_piece_entities()
         self._sync()
@@ -1942,6 +2170,10 @@ class Chess3D:
         if game.state is GameState.DRAW:
             return f'Draw - {game.state_reason}.'
         side = 'White' if game.to_move is Color.WHITE else 'Black'
+        if self.tutorial is not None:
+            return f'Tutorial {self.tutorial + 1}/{len(TUTORIAL_LESSONS)}'
+        if self._cpu_busy:
+            return f'{side} (computer) is thinking...'
         if game.in_check:
             return f'{side} to move - CHECK!'
         return f'{side} to move'
@@ -1950,6 +2182,7 @@ class Chess3D:
 
     def update(self) -> None:
         self._relayout()
+        self._cpu_poll()
         self.ambience.update(time.dt)
         self._drive_camera()
         if self.selected is not None:

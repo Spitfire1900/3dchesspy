@@ -198,6 +198,21 @@ class Game:
                     self._add(PieceType.PAWN, color, (level, pawn_rank, file))
         self.in_check = False
 
+    def setup(self, pieces, to_move: Color = Color.WHITE) -> None:
+        """Replace the position with ``pieces`` ((type, color, pos) triples).
+
+        Used by the tutorial for small teaching positions.  Both sides need a
+        king and at least one prince, or the game ends on the first move.
+        """
+        self.reset()
+        self.grid.clear()
+        self.pieces.clear()
+        self.kings.clear()
+        for type_, color, pos in pieces:
+            self._add(type_, color, pos)
+        self.to_move = to_move
+        self.in_check = self.in_check_color(to_move)
+
     def _add(self, type_: PieceType, color: Color, pos: Pos) -> Piece:
         piece = Piece(type_, color, pos)
         self.pieces.append(piece)
