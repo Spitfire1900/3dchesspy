@@ -2,6 +2,7 @@
 import { Stage } from './scene.js';
 import { Hud } from './hud.js';
 import { AudioHub } from './audio.js';
+import { Cpu } from './cpu.js';
 
 // The self-contained artifact build sets window.PYODIDE_URL to its own copy.
 const PYODIDE = window.PYODIDE_URL ?? 'https://cdn.jsdelivr.net/pyodide/v0.27.7/full/';
@@ -42,6 +43,7 @@ async function boot() {
   pyodide.runPython("import sys; sys.path.insert(0, '/py')");
 
   progress('Loading the rules engine…', 30);
+  const cpu = new Cpu(bundle);
   const audio = new AudioHub(assetUrl, manifest);
   const web = pyodide.pyimport('chess3d.web');
   const app = web.WebApp(audio);
@@ -86,6 +88,7 @@ async function boot() {
     snap = next;
     stage.sync(snap, opts);
     hud.render(snap);
+    cpu.consider(app, snap, (result) => apply(result));
   };
   const settings = JSON.parse(app.settings_state());
   stage.guides = settings.guides;
@@ -94,6 +97,9 @@ async function boot() {
     onClick: () => app.play_sound('ui_click'),
     onNew: () => apply(JSON.parse(app.new_game()), { animate: false }),
     onUndo: () => apply(JSON.parse(app.undo()), { animate: false }),
+    onCpuLevel: () => apply(JSON.parse(app.cycle_cpu_level()), { animate: false }),
+    onCpuSide: () => apply(JSON.parse(app.cycle_cpu_side()), { animate: false }),
+    onTutorial: (action) => apply(JSON.parse(app.tutorial(action)), { animate: false }),
     onPromote: (type) => apply(JSON.parse(app.choose_promotion(type))),
     onSquare: (pos) => !hud.modalOpen() && apply(JSON.parse(app.click(JSON.stringify({ square: pos })))),
     onSetting: (key) => {

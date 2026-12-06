@@ -76,6 +76,16 @@ button { font: inherit; }
   font-size: 15px; letter-spacing: 0.12em; color: var(--brass-text); font-weight: 600; pointer-events: none;
 }
 
+#coach { position: absolute; top: 44px; left: 50%; transform: translateX(-50%); width: min(640px, calc(100% - 24px)); background: rgba(30, 12, 28, 0.93); z-index: 2; }
+#coach-head { display: flex; justify-content: space-between; align-items: baseline; }
+#coach-title { color: var(--brass-text); font-size: 20px; font-weight: 600; }
+#coach-progress { color: var(--text-dim); font-size: 14px; }
+#coach-body { margin: 6px 0; font-size: 15px; line-height: 1.35; }
+#coach-body p { margin: 0 0 3px; }
+#coach-feedback { min-height: 1.3em; font-size: 15px; color: rgb(255, 200, 120); }
+#coach-feedback.ok { color: rgb(150, 235, 160); }
+#coach-actions { display: flex; justify-content: space-between; gap: 10px; margin-top: 6px; }
+
 #minimaps { position: absolute; left: 12px; top: 70px; display: flex; flex-direction: column; gap: 10px; }
 .mini { width: 178px; padding: 8px 10px 10px; }
 .mini h3 { margin: 0 0 6px; font-size: 14px; font-weight: 600; letter-spacing: 0.04em; }
@@ -159,6 +169,9 @@ article li { margin-bottom: 6px; }
   #help-nav { flex-direction: row; flex-wrap: wrap; }
 }
 @media (max-width: 640px) {
+  #coach { top: 36px; font-size: 14px; }
+  .bar .btn { padding: 6px 8px; }
+  #bottom { flex-wrap: wrap; gap: 6px; }
   #right { top: auto; bottom: 66px; right: 8px; width: 180px; font-size: 14px; }
   #legend, #card-moves { display: none; }
   #card { min-height: 0; }

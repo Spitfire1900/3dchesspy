@@ -29,6 +29,8 @@ PKG = ROOT / 'src' / 'chess3d'
 SHARED_MODULES = (
     '__init__',
     'engine',
+    'ai',
+    'tutorial',
     'guide',
     'sound',
     'pieces3d',

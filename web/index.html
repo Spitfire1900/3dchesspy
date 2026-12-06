@@ -20,6 +20,17 @@
       <h1>PROMENADE&nbsp; // &nbsp;DEEP SPACE 9 &nbsp;·&nbsp; THREE-DIMENSIONAL CHESS</h1>
     </header>
 
+    <section id="coach" class="panel" hidden>
+      <div id="coach-head"><b id="coach-title"></b><span id="coach-progress"></span></div>
+      <div id="coach-body"></div>
+      <div id="coach-feedback"></div>
+      <div id="coach-actions">
+        <button id="coach-exit" class="btn">Exit tutorial</button>
+        <button id="coach-skip" class="btn">Skip lesson</button>
+        <button id="coach-next" class="btn on">Next</button>
+      </div>
+    </section>
+
     <aside id="minimaps" aria-label="Board minimaps"></aside>
 
     <aside id="right">
@@ -49,9 +60,12 @@
       <nav class="bar">
         <button id="btn-new" class="btn" data-icon="refresh">New Game</button>
         <button id="btn-undo" class="btn" data-icon="undo">Undo</button>
+        <button id="btn-cpu" class="btn" data-icon="cpu">CPU Off</button>
+        <button id="btn-side" class="btn" data-icon="side">As Black</button>
         <button id="btn-settings" class="btn" data-icon="gear">Settings</button>
       </nav>
       <nav class="bar">
+        <button id="btn-tutorial" class="btn" data-icon="help">Tutorial</button>
         <button id="btn-help" class="btn" data-icon="help">Help</button>
         <button id="btn-fullscreen" class="btn" data-icon="full">Fullscreen</button>
       </nav>

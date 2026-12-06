@@ -82,3 +82,20 @@ def test_shim_rotation_matches_ursina_convention(shim) -> None:
         )
         pos = next(iter(flatten(ent)))[1][0]
         assert pos == pytest.approx(expected, abs=1e-6)
+
+
+def test_cpu_request_roundtrip_through_json() -> None:
+    from chess3d.web import WebApp, cpu_search
+
+    app = WebApp()
+    assert app.cpu_request() == 'null'
+    app.cycle_cpu_level()
+    app.cycle_cpu_side()  # Both: the computer opens
+    request = json.loads(app.cpu_request())
+    assert request['level'] == '1'
+    import pickle
+
+    choice = cpu_search(pickle.dumps(app.controller.cpu_position), request['level'])
+    snap = json.loads(app.cpu_finish(request['job'], choice))
+    assert snap['to_move'] == 'black' or snap['cpu']['busy']
+    assert json.loads(app.tutorial('start'))['tutorial']['title'] == 'The pawn'

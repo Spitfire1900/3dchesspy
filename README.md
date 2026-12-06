@@ -69,6 +69,7 @@ python tools/build_web.py --serve      # then open http://localhost:8000
 The browser build runs the game's own Python in [Pyodide](https://pyodide.org)
 (CPython compiled to WebAssembly) and draws with Three.js.  These modules run
 **unchanged** in the browser: `engine` (rules), `guide` (all help/lesson text),
+`ai` (the computer opponent), `tutorial` (the seven lessons),
 `pieces3d` (the piece models), `shaders` (the lighting GLSL), `sound`
 (`SoundBank` and the shuffled/crossfading `Ambience` playlist), plus the new
 shared `layout` (scene numbers, palette, camera maths), `controller`
@@ -76,7 +77,9 @@ shared `layout` (scene numbers, palette, camera maths), `controller`
 in a browser, so the page ships a tiny headless `ursina` stand-in
 (`web/py_shim`, verified against the real engine by
 `tools/check_web_geometry.py`).  Output is static files in `web/dist/`; Pyodide
-and Three.js load from a CDN.  Audio needs a click first (the splash button).
+and Three.js load from a CDN.  The computer's search runs in a Web Worker with its own Pyodide (falling back
+to the page thread if workers are blocked).  Audio needs a click first (the
+splash button).
 
 ## Sound
 

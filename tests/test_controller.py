@@ -132,3 +132,106 @@ def test_promotion_waits_for_a_choice() -> None:
     assert pawn.type is PieceType.QUEEN
     assert game.state in (GameState.PLAYING, GameState.WHITE_WINS)
     assert 'promote' in sound.events or 'check' in sound.events or 'win' in sound.events
+
+
+# ----------------------------------------------------------- computer opponent
+def play_cpu(ctl: Controller) -> None:
+    """Do what a front-end does: run the requested search and hand it back."""
+    from chess3d.ai import choose_move
+
+    assert ctl.cpu_busy and ctl.cpu_position is not None
+    ctl.cpu_finish(ctl.cpu_job, choose_move(ctl.cpu_position, ctl.cpu_level))
+
+
+def test_cpu_buttons_cycle_level_and_side() -> None:
+    ctl, _ = make()
+    assert ctl.snapshot()['cpu']['label'] == 'CPU Off'
+    for _ in range(8):
+        ctl.cycle_cpu_level()
+    assert ctl.snapshot()['cpu']['label'] == 'CPU Lv 8'
+    ctl.cycle_cpu_level()
+    assert ctl.cpu_level is None
+    assert ctl.snapshot()['cpu']['side_label'] == 'As Black'
+    ctl.cycle_cpu_side()
+    assert ctl.snapshot()['cpu']['side_label'] == 'As Both'
+
+
+def test_cpu_replies_to_a_human_move_and_blocks_clicks_meanwhile() -> None:
+    ctl, _ = make()
+    ctl.cycle_cpu_level()  # level 1, plays Black
+    pawn = piece_at(ctl, (1, 1, 4))
+    ctl.click(piece_id=ctl.piece_id(pawn))
+    ctl.click(square=(1, 3, 4), target=(1, 3, 4))
+    assert ctl.cpu_busy
+    assert ctl.snapshot()['status'] == 'Black (computer) is thinking...'
+    ctl.click(piece_id=ctl.piece_id(piece_at(ctl, (1, 1, 0))))  # ignored while it thinks
+    assert ctl.selected is None
+    play_cpu(ctl)
+    assert not ctl.cpu_busy and ctl.game.to_move is Color.WHITE
+    assert ctl.snapshot()['status'] == 'White to move'
+
+
+def test_stale_cpu_result_is_discarded() -> None:
+    ctl, _ = make()
+    ctl.cycle_cpu_level()
+    ctl.cycle_cpu_side()
+    ctl.cycle_cpu_side()  # Both -> White: the computer opens
+    assert ctl.cpu_busy
+    job = ctl.cpu_job
+    ctl.new_game()  # cancels the search
+    assert not ctl.cpu_busy
+    ctl.cpu_finish(job, ((1, 1, 4), (1, 3, 4), None))
+    assert ctl.game.to_move is Color.WHITE and not ctl.game.history
+
+
+def test_undo_against_the_computer_takes_back_both_moves() -> None:
+    ctl, _ = make()
+    ctl.cycle_cpu_level()
+    ctl.click(piece_id=ctl.piece_id(piece_at(ctl, (1, 1, 4))))
+    ctl.click(square=(1, 3, 4), target=(1, 3, 4))
+    play_cpu(ctl)
+    assert len(ctl.game.history) == 2
+    ctl.undo()
+    assert not ctl.game.history and ctl.game.to_move is Color.WHITE
+
+
+def test_computer_plays_both_sides_until_off() -> None:
+    ctl, _ = make()
+    ctl.cycle_cpu_level()
+    ctl.cycle_cpu_side()  # Black -> Both
+    for _ in range(4):
+        play_cpu(ctl)
+    assert len(ctl.game.history) == 4
+
+
+# -------------------------------------------------------------------- tutorial
+def test_tutorial_wrong_move_is_undone_and_right_move_unlocks_next() -> None:
+    ctl, _ = make()
+    ctl.tut_start()
+    snap = ctl.snapshot()
+    assert snap['tutorial']['title'] == 'The pawn' and snap['status'] == 'Tutorial 1/7'
+    assert snap['epoch'] == 1 and not snap['can_undo']
+    pawn = piece_at(ctl, (1, 1, 3))
+    ctl.click(piece_id=ctl.piece_id(pawn))
+    ctl.click(square=(1, 2, 3), target=(1, 2, 3))  # one step: not the goal
+    assert pawn.pos == (1, 1, 3) and not ctl.tut_wait
+    assert 'two-square leap' in ctl.snapshot()['tutorial']['feedback']
+    ctl.click(piece_id=ctl.piece_id(pawn))
+    ctl.click(square=(1, 3, 3), target=(1, 3, 3))
+    tut = ctl.snapshot()['tutorial']
+    assert ctl.tut_wait and tut['solved'] and tut['ok'] and tut['next_label'] == 'Next'
+    ctl.click(piece_id=ctl.piece_id(pawn))  # board is frozen until Next
+    assert ctl.selected is None
+    ctl.tut_next()
+    assert ctl.snapshot()['tutorial']['title'] == 'The rook' and not ctl.tut_wait
+
+
+def test_tutorial_exit_restores_a_fresh_game() -> None:
+    ctl, _ = make()
+    ctl.cycle_cpu_level()
+    ctl.tut_start()
+    assert not ctl.cpu_busy
+    ctl.tut_exit()
+    snap = ctl.snapshot()
+    assert snap['tutorial'] is None and len(snap['pieces']) == 96
+    assert ctl.game.to_move is Color.WHITE

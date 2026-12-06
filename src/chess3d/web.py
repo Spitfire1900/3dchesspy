@@ -15,13 +15,29 @@ glue), which is how the tests exercise it.
 from __future__ import annotations
 
 import json
+import pickle
 from array import array
 
 from chess3d import layout
+from chess3d.ai import LEVELS, choose_move
 from chess3d.controller import Controller
 from chess3d.engine import Color, PieceType
 from chess3d.guide import HELP_SECTIONS, PIECE_GUIDE, PIECE_ORDER, lesson_sections
 from chess3d.sound import AMBIENCE_PACKS, AMBIENCE_VOLUMES, EVENTS, VOLUMES, Ambience, SoundBank
+
+
+def cpu_search(state: bytes, level_name: str) -> str:
+    """One computer move: ``state`` is a pickled history-free ``Game`` (what the
+    controller hands out), the result JSON ``[from, to, promotion]`` or ``null``.
+    Runs on the main thread or in ``web/src/cpu-worker.js``'s own interpreter."""
+    if hasattr(state, 'to_py'):  # a JS Uint8Array from the page
+        state = state.to_py()
+    level = next(lv for lv in LEVELS if lv.name == level_name)
+    choice = choose_move(pickle.loads(state), level)
+    if choice is None:
+        return 'null'
+    frm, to, promo = choice
+    return json.dumps([list(frm), list(to), promo.value if promo is not None else None])
 
 
 class JsClip:
@@ -286,6 +302,45 @@ class WebApp:
 
     def new_game(self) -> str:
         self.controller.new_game()
+        return self.snapshot()
+
+    # ------------------------------------------------------ computer, tutorial
+    def cpu_request(self) -> str:
+        """The search the controller is waiting for: ``{"job", "level"}`` or ``null``."""
+        ctl = self.controller
+        if not ctl.cpu_busy or ctl.cpu_position is None or ctl.cpu_level is None:
+            return 'null'
+        return json.dumps({'job': ctl.cpu_job, 'level': ctl.cpu_level.name})
+
+    def cpu_state(self) -> bytes:
+        from pyodide.ffi import to_js
+
+        return to_js(pickle.dumps(self.controller.cpu_position))
+
+    def cpu_search_here(self) -> str:
+        """Fallback when no worker is available: search on the main thread."""
+        ctl = self.controller
+        return cpu_search(pickle.dumps(ctl.cpu_position), ctl.cpu_level.name)
+
+    def cpu_finish(self, job: int, choice: str) -> str:
+        data = json.loads(choice)
+        parsed = None
+        if data is not None:
+            frm, to, promo = data
+            parsed = (tuple(frm), tuple(to), PieceType(promo) if promo else None)
+        self.controller.cpu_finish(job, parsed)
+        return self.snapshot()
+
+    def cycle_cpu_level(self) -> str:
+        self.controller.cycle_cpu_level()
+        return self.snapshot()
+
+    def cycle_cpu_side(self) -> str:
+        self.controller.cycle_cpu_side()
+        return self.snapshot()
+
+    def tutorial(self, action: str) -> str:
+        getattr(self.controller, f'tut_{action}')()
         return self.snapshot()
 
     def play_sound(self, event: str) -> None:

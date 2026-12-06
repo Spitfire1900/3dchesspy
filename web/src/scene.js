@@ -413,6 +413,13 @@ export class Stage {
     const first = !this.snapshot;
     this.snapshot = snap;
     this.occupant.clear();
+    if (this.epoch !== snap.epoch) {
+      // The whole set of pieces was replaced (new game, tutorial lesson).
+      for (const [, piece] of this.pieces) this.root.remove(piece.group);
+      this.pieces.clear();
+      this.epoch = snap.epoch;
+      animate = false;
+    }
     const seen = new Set();
     for (const info of snap.pieces) {
       seen.add(info.id);

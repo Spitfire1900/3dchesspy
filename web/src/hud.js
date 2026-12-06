@@ -14,6 +14,8 @@ const ICONS = {
   undo: '<path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>',
   help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7M12 17h.01"/>',
+  cpu: '<rect x="6" y="6" width="12" height="12"/><rect x="10" y="10" width="4" height="4" fill="currentColor"/><path d="M9 3v3M12 3v3M15 3v3M9 18v3M12 18v3M15 18v3M3 9h3M3 12h3M3 15h3M18 9h3M18 12h3M18 15h3"/>',
+  side: '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/>',
   full: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
 };
 
@@ -105,6 +107,12 @@ export class Hud {
   wire() {
     $('btn-new').onclick = () => this.h.onNew();
     $('btn-undo').onclick = () => this.h.onUndo();
+    $('btn-cpu').onclick = () => this.h.onCpuLevel();
+    $('btn-side').onclick = () => this.h.onCpuSide();
+    $('btn-tutorial').onclick = () => { this.h.onClick(); this.closeAll(); this.h.onTutorial('start'); };
+    $('coach-exit').onclick = () => { this.h.onClick(); this.h.onTutorial('exit'); };
+    $('coach-skip').onclick = () => { this.h.onClick(); this.h.onTutorial('next'); };
+    $('coach-next').onclick = () => { this.h.onClick(); this.h.onTutorial('next'); };
     $('btn-settings').onclick = () => this.toggleSettings();
     $('btn-help').onclick = () => this.toggleHelp();
     $('btn-fullscreen').onclick = () => {
@@ -170,6 +178,7 @@ export class Hud {
     for (const id of ['lesson', 'settings', 'help']) {
       if (!$(id).hidden) { this.show(id, false); return true; }
     }
+    if (this.snap?.tutorial) { this.h.onTutorial('exit'); return true; }
     return false;
   }
 
@@ -260,9 +269,26 @@ export class Hud {
     dot.hidden = snap.over;
     dot.style.background = snap.to_move === 'white' ? 'rgb(244,236,214)' : 'rgb(60,76,110)';
     $('btn-undo').disabled = !snap.can_undo;
+    $('btn-cpu').lastChild.textContent = snap.cpu.label;
+    $('btn-side').lastChild.textContent = snap.cpu.side_label;
+    this.renderCoach(snap.tutorial);
     this.show('promo', snap.promotion);
     this.renderCard(snap.card);
     this.renderMinimaps(snap);
+  }
+
+  renderCoach(tut) {
+    $('coach').hidden = !tut;
+    if (!tut) return;
+    $('coach-title').textContent = tut.title;
+    $('coach-progress').textContent = tut.progress;
+    $('coach-body').replaceChildren(...tut.body.map((line) => el('p', { textContent: line })));
+    const feedback = $('coach-feedback');
+    feedback.textContent = tut.feedback;
+    feedback.classList.toggle('ok', tut.ok);
+    $('coach-skip').hidden = tut.solved;
+    $('coach-next').hidden = !tut.solved;
+    $('coach-next').textContent = tut.next_label;
   }
 
   renderCard(card) {

@@ -10,9 +10,20 @@ result to :class:`Controller`, which decides what the click means, updates the
 
 from __future__ import annotations
 
+from chess3d.ai import LEVELS as CPU_LEVELS
+from chess3d.ai import Level, snapshot as cpu_snapshot
 from chess3d.engine import PROMOTABLE, Color, Game, GameState, Move, MoveKind, Piece, PieceType, Pos
 from chess3d.guide import PIECE_GUIDE, wrap
 from chess3d.layout import PIECE_NAMES, marker_kind, move_event, status_string
+from chess3d.tutorial import FINISHED as TUTORIAL_FINISHED
+from chess3d.tutorial import LESSONS as TUTORIAL_LESSONS
+
+#: Which colours the computer plays, in the order the side button cycles them.
+SIDE_CHOICES = (
+    ('White', (Color.WHITE,)),
+    ('Black', (Color.BLACK,)),
+    ('Both', (Color.WHITE, Color.BLACK)),
+)
 
 EMPTY_CARD_HINT = (
     'New to 3Dc? Click any piece',
@@ -38,6 +49,22 @@ class Controller:
         self._cycle_stack_ids: tuple[int, ...] = ()
         self.last_move: dict | None = None  # for animation: {'id', 'from', 'to'}
         self._piece_ids = {id(p): i for i, p in enumerate(self.game.pieces)}
+        self.epoch = 0  # bumped whenever the set of pieces is replaced
+        # Computer opponent (the search itself runs wherever the front-end likes).
+        self.cpu_level: Level | None = None  # None = computer off (two humans)
+        self.cpu_sides: tuple[Color, ...] = (Color.BLACK,)
+        self.cpu_job = 0  # bumped to discard a search that is no longer wanted
+        self.cpu_busy = False
+        self.cpu_position: Game | None = None  # history-free copy the search works on
+        # Tutorial: lesson index while it runs, plus the coach panel's state.
+        self.tutorial: int | None = None
+        self.tut_wait = False
+        self.tut_feedback = ''
+        self.tut_ok = False
+
+    def _renumber(self) -> None:
+        self._piece_ids = {id(p): i for i, p in enumerate(self.game.pieces)}
+        self.epoch += 1
 
     # ------------------------------------------------------------- lookups
     def piece_id(self, piece: Piece) -> int:
@@ -66,8 +93,8 @@ class Controller:
         first.  ``same_spot``: the cursor has not moved since the last click.
         ``through``: right-click (always goes through to a marker).
         """
-        if self.pending_promotion is not None:
-            return
+        if self.pending_promotion is not None or self.cpu_busy or self.tut_wait:
+            return  # promotion picker, computer's turn, lesson solved: clicks do nothing
         piece = self.piece_by_id(piece_id) if piece_id is not None else None
         if piece is None and square is None:
             if self.selected is not None:
@@ -167,22 +194,162 @@ class Controller:
         self.game.apply_move(move, promotion=promotion)
         self.clear_selection()
         self.sound.play(move_event(self.game, move, capture, cross))
+        if self.tutorial is not None:
+            self._tut_after_move(move)
+            return
+        self.cpu_maybe_move()
 
     def undo(self) -> None:
-        if self.pending_promotion is not None:
+        if self.pending_promotion is not None or self.cpu_busy or self.tutorial is not None:
             return
-        if self.game.undo_move():
+        # Against the computer, undo takes back the reply and your own move.
+        steps = (
+            2
+            if self.cpu_level
+            and len(self.cpu_sides) == 1
+            and self.game.to_move not in self.cpu_sides
+            else 1
+        )
+        undone = False
+        for _ in range(steps):
+            if self.game.history and self.game.undo_move():
+                undone = True
+        if undone:
             self.last_move = None
             self.clear_selection()
             self.sound.play('undo')
+            self.cpu_maybe_move()
 
     def new_game(self) -> None:
+        self.tutorial = None
+        self.tut_wait = False
         self.pending_promotion = None
+        self.cpu_cancel()
         self.game.reset()
-        self._piece_ids = {id(p): i for i, p in enumerate(self.game.pieces)}
+        self._renumber()
         self.last_move = None
         self.clear_selection()
         self.sound.play('new_game')
+
+    # ------------------------------------------------------------ computer
+    def cycle_cpu_level(self) -> None:
+        """Off -> level 1 .. 8 -> Off."""
+        options = (None, *CPU_LEVELS)
+        self.cpu_level = options[(options.index(self.cpu_level) + 1) % len(options)]
+        self._cpu_changed()
+
+    def cycle_cpu_side(self) -> None:
+        sides = [value for _, value in SIDE_CHOICES]
+        self.cpu_sides = sides[(sides.index(self.cpu_sides) + 1) % len(sides)]
+        self._cpu_changed()
+
+    def _cpu_changed(self) -> None:
+        self.sound.play('ui_click')
+        self.cpu_cancel()
+        self.cpu_maybe_move()
+
+    def cpu_cancel(self) -> None:
+        self.cpu_job += 1
+        self.cpu_busy = False
+        self.cpu_position = None
+
+    def cpu_maybe_move(self) -> None:
+        """When it is the computer's turn, ask the front-end to start a search
+        (``cpu_busy`` / ``cpu_position`` / ``cpu_job`` describe the request)."""
+        game = self.game
+        if (
+            self.cpu_level is None
+            or self.tutorial is not None
+            or self.cpu_busy
+            or game.state is not GameState.PLAYING
+            or game.to_move not in self.cpu_sides
+        ):
+            return
+        self.clear_selection()
+        self.cpu_job += 1  # every search gets its own number
+        self.cpu_busy = True
+        self.cpu_position = cpu_snapshot(game)
+
+    def cpu_finish(self, job: int, choice: tuple | None) -> None:
+        """Apply the search result (``(from, to, promotion type or None)``)."""
+        if job != self.cpu_job or not self.cpu_busy:
+            return  # a stale search: the game moved on
+        self.cpu_busy = False
+        self.cpu_position = None
+        if choice is None:
+            return
+        frm, to, promo = choice
+        piece = self.game.grid.get(frm)
+        move = self.game.find_move(piece, to) if piece is not None else None
+        if move is not None:
+            self._play_move(move, promotion=promo)
+
+    # ------------------------------------------------------------ tutorial
+    def tut_start(self) -> None:
+        self.cpu_cancel()
+        self.pending_promotion = None
+        self.tut_load(0)
+
+    def tut_load(self, index: int) -> None:
+        self.tutorial = index
+        self.tut_wait = False
+        TUTORIAL_LESSONS[index].setup(self.game)
+        self._renumber()
+        self.last_move = None
+        self.clear_selection()
+        self.tut_feedback = ''
+        self.tut_ok = False
+
+    def tut_next(self) -> None:
+        if self.tutorial is None:
+            return
+        if self.tutorial + 1 < len(TUTORIAL_LESSONS):
+            self.tut_load(self.tutorial + 1)
+        else:
+            self.new_game()
+
+    def tut_exit(self) -> None:
+        if self.tutorial is not None:
+            self.new_game()
+
+    def _tut_after_move(self, move: Move) -> None:
+        """Judge a move made during the tutorial (called after it was applied)."""
+        lesson = TUTORIAL_LESSONS[self.tutorial]
+        if lesson.goal(self.game, move):
+            self.tut_wait = True
+            self.tut_feedback = lesson.done
+            self.tut_ok = True
+            return
+        self.game.undo_move()  # wrong answer: put it back and let them retry
+        self.last_move = None
+        self.tut_feedback = lesson.retry
+        self.tut_ok = False
+
+    def tutorial_state(self) -> dict | None:
+        if self.tutorial is None:
+            return None
+        lesson = TUTORIAL_LESSONS[self.tutorial]
+        last = self.tutorial + 1 >= len(TUTORIAL_LESSONS)
+        finished = self.tut_wait and last
+        return {
+            'title': 'Tutorial complete' if finished else lesson.title,
+            'progress': f'Lesson {self.tutorial + 1} of {len(TUTORIAL_LESSONS)}',
+            'body': list(TUTORIAL_FINISHED if finished else lesson.text),
+            'feedback': self.tut_feedback,
+            'ok': self.tut_ok,
+            'solved': self.tut_wait,
+            'next_label': 'Finish' if last else 'Next',
+        }
+
+    def status(self) -> str:
+        game = self.game
+        if game.state is GameState.PLAYING:
+            side = 'White' if game.to_move is Color.WHITE else 'Black'
+            if self.tutorial is not None:
+                return f'Tutorial {self.tutorial + 1}/{len(TUTORIAL_LESSONS)}'
+            if self.cpu_busy:
+                return f'{side} (computer) is thinking...'
+        return status_string(game)
 
     # ------------------------------------------------------------ snapshot
     def card(self) -> dict:
@@ -229,7 +396,7 @@ class Controller:
                 }
                 for i, p in enumerate(game.pieces)
             ],
-            'status': status_string(game),
+            'status': self.status(),
             'over': over,
             'check': not over and game.in_check,
             'to_move': game.to_move.value,
@@ -251,5 +418,15 @@ class Controller:
                 if self.last_move
                 else None
             ),
-            'can_undo': bool(game.history),
+            'can_undo': bool(game.history) and not self.cpu_busy and self.tutorial is None,
+            'epoch': self.epoch,
+            'cpu': {
+                'level': self.cpu_level.name if self.cpu_level else None,
+                'label': f'CPU Lv {self.cpu_level.name}' if self.cpu_level else 'CPU Off',
+                'side_label': 'As '
+                + next(n for n, v in SIDE_CHOICES if v == self.cpu_sides),
+                'busy': self.cpu_busy,
+                'job': self.cpu_job,
+            },
+            'tutorial': self.tutorial_state(),
         }
