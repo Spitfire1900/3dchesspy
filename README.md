@@ -103,6 +103,41 @@ The rules engine is a direct port of the original C sources (`init.c`,
 `piece.c`, `engine.c`) fetched via `apt-get source 3dchess` (0.8.1-24); the
 Ubuntu packaging only patches build issues, not gameplay.
 
+## Star Trek Tri-Dimensional Chess (mode)
+
+```bash
+poetry run python -m chess3d --mode startrek     # or CHESS3D_MODE=startrek
+```
+
+The classic Franz Joseph *Star Fleet Technical Manual* board: three fixed 4x4 main
+levels plus four movable 2x2 attack boards (silver = White, violet = Black), 16
+orthodox pieces a side, in the same Promenade look (each level has its own inlay tint),
+with click-to-move, undo, the CPU opponent (levels 1-8, side buttons) and the orbit
+camera (**R** resets). Rules: `src/chess3d/startrek/engine.py` (pure Python, tested in
+`tests/test_startrek_engine.py`).
+
+Rule set: Franz Joseph's manual gives only the board, setup and a few lines of rules
+("moves as in conventional chess with tridimensional freedom"; attack boards slide to an
+adjacent pin position as a move); the fuller *Federation Standard* rules (Bartmess, 1976)
+are not freely readable, so ambiguities are settled as follows and documented in the
+engine docstring:
+
+* Ranks 0-9 over the stack; L1 = ranks 1-4, L2 = 3-6, L3 = 5-8, so levels overlap in plan
+  view. Pieces move as in chess seen from above, and each step may land on the same level
+  or the one above/below, which lets a slide climb through the overlaps. Rooks/queens also
+  move straight up/down; the knight jumps its plan-view L.
+* Pawns: one step, diagonal captures, no en passant, no castling; promote on rank 8
+  (White) / rank 1 (Black) to queen, rook, bishop or knight. Check, checkmate, stalemate
+  as in chess; 100 half-moves without capture or pawn move is a draw.
+* Attack boards: three pin positions each; a board that is vacant or carries exactly one
+  of the mover's pieces slides to a neighbouring pin as a whole turn (gold/teal diamonds
+  beside the board). **Simplifications:** no rotation/"inverted" pins and no corner pins
+  of the upper levels; the computer opponent never moves attack boards.
+
+Entry point for the home screen: `chess3d.modes.startrek.launch_startrek(app=None,
+on_exit=None)` returns a handle with `stop()` that tears the whole mode down (contract in
+that module's docstring).
+
 ## Run it
 
 ```bash
@@ -170,6 +205,8 @@ Project layout:
 * `src/chess3d/guide.py` — help sections and per-piece lessons (pure data).
 * `src/chess3d/pieces3d.py` — lathe-profile piece meshes (turned Staunton
   style).
+* `src/chess3d/startrek/` — Tri-D chess engine, CPU evaluation and help text;
+  `src/chess3d/modes/startrek.py` — its 3D front-end and `launch_startrek`.
 * `src/chess3d/app.py` — the single-window Ursina front-end (fixed camera,
   scene styling, HUD).
 * `assets/` — generated textures: `sky_gradient.png`, `floor.png`,
