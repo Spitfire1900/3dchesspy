@@ -2313,8 +2313,9 @@ class Chess3D:
             * self.cam_dist
         )
         camera.position = self.cam_target + offset
-        camera.rotation = (0, 0, 0)  # look_at inherits the previous roll otherwise
-        camera.look_at(self.cam_target)
+        # Aim straight at the target with no roll (look_at leaves the horizon
+        # tilted by several degrees); this matches the browser build's view.
+        camera.rotation = (self.cam_pitch, self.cam_yaw - 180.0, 0)
         set_camera_position(camera.position)
 
     # ------------------------------------------------------------------ misc
