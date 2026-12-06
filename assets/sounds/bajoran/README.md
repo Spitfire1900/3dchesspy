@@ -6,7 +6,7 @@ Synthesised by `tools/gen_sounds_bajoran.py` (numpy; no samples). Temple mode on
 - deselect: lower, shorter bell tap that settles down.
 - move: wooden tap blended with a quiet bell.
 - move_cross: longer bell with an upward pitch glide and glassy shimmer.
-- capture: deep struck bronze gong with a short dissonant bite.
+- capture: bell shatter, a sharp bell strike cracking into bright glassy shards.
 - castle: two-bell phrase, a low bell answered by a higher one.
 - promote: singing bowl and bright bell opening into a wormhole-like shimmer swell.
 - check: rising, slightly tense bell pair.

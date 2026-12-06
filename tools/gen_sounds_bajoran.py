@@ -171,10 +171,17 @@ def ev_move_cross():
 
 
 def ev_capture():
-    gong = bell(note(-3), 1.0, 0.55, 1.1, seed=5)
-    bite = bell(note(-3) * 1.06, 0.3, 0.1, 1.0, seed=6) * 0.5  # short dissonant bite
-    bite += 0.4 * wood(160, 0.3, 0.03, seed=8)
-    return finish(reverb(place([(0, gong, 1), (0, bite, 1)], 1.0), 0.7, 0.35), 1.1, 0.002, 0.2)
+    """Bell shatter: a sharp bell strike cracking into bright glassy shards."""
+    rng = np.random.default_rng(42)
+    t = t_axis(0.6)
+    x = bell(note(7), 0.6, 0.18, 1.6, seed=11)
+    for _ in range(14):
+        f = rng.uniform(3000, 9000)
+        start = rng.uniform(0, 0.08)
+        shard = np.sin(2 * np.pi * f * t) * np.exp(-t / rng.uniform(0.03, 0.12))
+        x += 0.12 * np.roll(shard, int(start * SR))
+    x += 0.3 * bandpass_noise(0.6, 4000, 11000, 3) * np.exp(-t / 0.05)
+    return finish(reverb(x, 0.4, 0.25), 0.7, 0.001, 0.15)
 
 
 def ev_castle():
