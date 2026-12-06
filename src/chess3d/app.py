@@ -44,12 +44,12 @@ from ursina import (
 from ursina.prefabs.sky import Sky
 from ursina.shaders.unlit_shader import unlit_shader
 
+from chess3d import home_padd
 from chess3d.ai import LEVELS as CPU_LEVELS
 from chess3d.ai import Level
 from chess3d.ai import choose_move as cpu_choose_move
 from chess3d.ai import snapshot as cpu_snapshot
 from chess3d.engine import PROMOTABLE, Color, Game, GameState, Move, MoveKind, Piece, PieceType
-from chess3d import home_padd
 from chess3d.guide import (
     HELP_SECTIONS,
     PIECE_GUIDE,

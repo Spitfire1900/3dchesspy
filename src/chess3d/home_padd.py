@@ -48,6 +48,13 @@ SYSTEM_ROWS = (
 )
 
 
+def destroy_tree(entity: Entity) -> None:
+    """Destroy an entity and all descendants (ursina's destroy() leaves children listed)."""
+    for child in list(entity.children):
+        destroy_tree(child)
+    destroy(entity)
+
+
 def _asset(*parts: str) -> str:
     return 'assets/' + '/'.join(parts)
 
@@ -237,8 +244,14 @@ class Preview:
 
     # -- the three mode scenes
     def _build(self, mode_id: str) -> Entity:
-        from chess3d.app import (BOARD_DX, BOARD_DZ, CAM_CENTER, FRAME_EDGE_RGB, FRAME_RGB,
-                                 LEVEL_GAP)  # fmt: skip
+        from chess3d.app import (
+            BOARD_DX,
+            BOARD_DZ,
+            CAM_CENTER,
+            FRAME_EDGE_RGB,
+            FRAME_RGB,
+            LEVEL_GAP,  # fmt: skip
+        )
 
         stage = Entity(parent=self.stage_root)
         if mode_id == '3dc':
@@ -273,7 +286,7 @@ class Preview:
                     for sx in (-1, 1):
                         self._pillars(stage, sx * 2.1, y - gap - 0.6, y - 0.2, -2.1,
                                       FRAME_EDGE_RGB[2 - lv])  # fmt: skip
-            for i, (ax, az, ay) in enumerate(((-4.4, -4.4, 2.5), (4.4, -4.4, 2.5),
+            for _i, (ax, az, ay) in enumerate(((-4.4, -4.4, 2.5), (4.4, -4.4, 2.5),
                                               (-4.4, 4.4, 7.5), (4.4, 4.4, 7.5))):  # fmt: skip
                 self._board(stage, 2, (ax, ay, az), (214, 52, 66), (255, 140, 140))
             kinds = (PieceType.ROOK, PieceType.KNIGHT, PieceType.BISHOP, PieceType.QUEEN)
@@ -322,6 +335,18 @@ class Preview:
             application.base.graphics_engine.remove_window(self.buf)
         except Exception:  # noqa: BLE001
             pass
+        # the preview's Entities live under a private NodePath: free them explicitly
+        for stage in self.stages.values():
+            destroy_tree(stage)
+        self.stages.clear()
+        if hasattr(self, 'stage_root'):
+            destroy_tree(self.stage_root)
+        destroy_tree(self.cam_pivot)
+        # anything still hanging under the private NodePath (pieces reparented below)
+        for e in list(scene.entities):
+            if not e.is_empty() and self.np.is_ancestor_of(e):
+                destroy(e)
+        self.np.remove_node()
 
 
 # ------------------------------------------------------------------- screen
@@ -385,7 +410,7 @@ class HomeScreen:
 
     def _close_ui(self) -> None:
         if self.root is not None:
-            destroy(self.root)
+            destroy_tree(self.root)
             self.root = None
         if self.preview is not None:
             self.preview.destroy()
@@ -393,8 +418,15 @@ class HomeScreen:
 
     # -------------------------------------------------------------------- UI
     def _build_ui(self) -> None:
-        from chess3d.app import (BRASS_LIGHT_RGB, BRASS_RGB, BUTTON_ON, LABEL_TEXT, TEXT_DIM,
-                                 TEXT_MAIN, _icon_texture)  # fmt: skip
+        from chess3d.app import (
+            BRASS_LIGHT_RGB,
+            BRASS_RGB,
+            BUTTON_ON,
+            LABEL_TEXT,
+            TEXT_DIM,
+            TEXT_MAIN,  # fmt: skip
+            _icon_texture,
+        )
 
         app = self.app
         a = self._aspect = window.aspect_ratio
@@ -426,7 +458,9 @@ class HomeScreen:
         self.rows: list[dict] = []
         y = top - 0.095
         for i, m in enumerate(registry.MODES):
-            self.rows.append(self._row(lp, i, y, lw, ROW_H, m.title, m.tagline, m.accent, m.id, True))
+            self.rows.append(
+                self._row(lp, i, y, lw, ROW_H, m.title, m.tagline, m.accent, m.id, True)
+            )
             y -= ROW_PITCH
         y -= 0.012
         Entity(parent=lp, model='quad', color=color.rgba32(*BRASS_RGB, 180),
@@ -434,9 +468,11 @@ class HomeScreen:
         Text(parent=lp, text='SYSTEM', origin=(-0.5, 0), position=(-lw / 2 + 0.03, y + 0.012, -0.01),
              scale=0.75, color=TEXT_DIM)  # fmt: skip
         y -= 0.05
-        for j, (key, label, icon) in enumerate(SYSTEM_ROWS):
+        for j, (_key, label, icon) in enumerate(SYSTEM_ROWS):
             idx = len(registry.MODES) + j
-            self.rows.append(self._row(lp, idx, y, lw, SYS_H, label, '', (196, 146, 66), icon, False))
+            self.rows.append(
+                self._row(lp, idx, y, lw, SYS_H, label, '', (196, 146, 66), icon, False)
+            )
             y -= SYS_PITCH
 
         # Right: preview frame + info card
@@ -527,7 +563,9 @@ class HomeScreen:
                      scale=(w, height), position=(0, y, -0.02))  # fmt: skip
         btn.on_mouse_enter = lambda i=idx: self._select(i)
         btn.on_click = lambda i=idx: (self._select(i, quiet=True), self.activate())
-        return dict(fill=fill, bar=bar, icon=icon, title=ttl, tag=tag, num=num, btn=btn, accent=accent)
+        return dict(
+            fill=fill, bar=bar, icon=icon, title=ttl, tag=tag, num=num, btn=btn, accent=accent
+        )
 
     def _icon_for(self, name):
         from chess3d.app import _icon_texture
@@ -559,14 +597,16 @@ class HomeScreen:
             state = mode.availability()
             self.i_title.text = mode.title
             self.i_tag.text = mode.tagline
-            for (lab, val), (l, v) in zip(self.spec_texts, mode.specs, strict=False):
-                lab.text, val.text = l, v
+            for (lab, val), (name, value) in zip(self.spec_texts, mode.specs, strict=False):
+                lab.text, val.text = name, value
             self.i_status.text = {
                 registry.READY: 'STATUS:  READY',
                 registry.SOON: 'STATUS:  COMING SOON',
                 registry.MISSING: 'STATUS:  COMING SOON (MODULE NOT INSTALLED)',
             }[state]
-            self.launch_lbl.text = 'LAUNCH   [ENTER]' if state == registry.READY else 'PREVIEW   [ENTER]'
+            self.launch_lbl.text = (
+                'LAUNCH   [ENTER]' if state == registry.READY else 'PREVIEW   [ENTER]'
+            )
             self.pv_name.text = mode.title.upper()
             self.preview.show(mode.id)
         else:

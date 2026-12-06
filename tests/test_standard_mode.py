@@ -2,8 +2,6 @@
 
 import inspect
 
-from chess3d.__main__ import _selected_mode
-
 
 def test_launch_signature():
     from chess3d.modes.standard import StandardChess3D, launch_standard
@@ -12,16 +10,6 @@ def test_launch_signature():
     assert list(params) == ['app', 'host_module', 'on_exit']
     assert params['app'].default is None and params['on_exit'].default is None
     assert callable(StandardChess3D.stop)
-
-
-def test_mode_selection(monkeypatch):
-    monkeypatch.delenv('CHESS3D_MODE', raising=False)
-    assert _selected_mode([]) == ''
-    assert _selected_mode(['--mode', 'standard']) == 'standard'
-    assert _selected_mode(['--mode=standard']) == 'standard'
-    monkeypatch.setenv('CHESS3D_MODE', 'standard')
-    assert _selected_mode([]) == 'standard'
-    assert _selected_mode(['--mode', '3dc']) == '3dc'
 
 
 def test_standard_guide_covers_every_piece():

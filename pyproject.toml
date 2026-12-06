@@ -24,6 +24,9 @@ src = ['src', 'tests']
 [tool.ruff.lint]
 select = ['E', 'F', 'W', 'I', 'Q', 'UP', 'B']
 
+[tool.ruff.lint.per-file-ignores]
+'src/chess3d/home_padd.py' = ['E501']  # hand-aligned layout tables (fmt: skip)
+
 [tool.ruff.lint.flake8-quotes]
 inline-quotes = 'single'
 

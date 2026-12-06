@@ -36,6 +36,15 @@ Clicking a piece shows neon guiding highlights (they breathe gently):
 * **gold** — destinations on another board,
 * **red halo** — capturable pieces.
 
+### Home screen and game modes
+
+The game opens on a brass padd: pick a program on the left (**3Dc**, **Standard
+Chess**, **Star Trek 3D Chess**, plus Tutorial, Help, Settings, Quit) and watch a
+live 3D preview on the right. Up/Down or 1-3 select, Enter launches, and Esc inside
+any mode returns to the home screen. `python -m chess3d --mode 3dc|standard|startrek`
+(or `CHESS3D_MODE`) skips the menu. Modes are listed in `src/chess3d/modes/__init__.py`;
+each exposes `launch_from_home(app)` which returns its teardown callable.
+
 ### Tutorial
 
 The **Tutorial** button (bottom right) runs seven short hands-on lessons: pawn,
