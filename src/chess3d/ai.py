@@ -11,7 +11,7 @@ import random
 import time
 from dataclasses import dataclass
 
-from .engine import Color, Game, GameState, Move, MoveKind, PieceType, Pos, PROMOTABLE
+from .engine import PROMOTABLE, Color, Game, GameState, Move, MoveKind, PieceType, Pos
 
 _VALUE = {
     PieceType.PAWN: 1.0,

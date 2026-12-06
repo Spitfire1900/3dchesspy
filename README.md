@@ -60,6 +60,32 @@ Nothing gets in the way of starting a game; the help is there when you want it.
   "which boards" claim consistent with the rules engine.
 
 
+## Standard Chess mode
+
+A second game mode plays ordinary chess on a single 8x8 board (32 pieces, full
+FIDE rules: castling, en passant, promotion, check/checkmate/stalemate, and
+draws by insufficient material, the fifty-move rule and threefold repetition).
+It reuses the Promenade look, pieces, sounds, click-to-move highlights, undo,
+promotion picker, orbit camera (R resets), the CPU opponent (levels 1-8, side
+buttons in the bottom bar) and Help; the left panel lists the moves in algebraic
+notation.
+
+```
+poetry run python -m chess3d --mode standard      # or: CHESS3D_MODE=standard
+```
+
+![Standard chess](docs/standard_chess.png)
+
+* Rules engine: `src/chess3d/standard/engine.py` (no UI imports, perft-tested:
+  start position depth 1-4 = 20 / 400 / 8,902 / 197,281, Kiwipete depth 1-3 =
+  48 / 2,039 / 97,862). Help text: `src/chess3d/standard/guide.py`.
+* Entry point for a home screen: `chess3d.modes.standard.launch_standard(app,
+  host_module=None, on_exit=None)` returns a running mode; `mode.stop()` tears it
+  down cleanly (see the contract at the top of `src/chess3d/modes/standard.py`).
+* `StandardChess3D` subclasses the 3Dc `Chess3D` front-end and only overrides what
+  differs; `Chess3D` exposes the per-mode knobs as class attributes.
+* The slowest tests are marked `slow` (`pytest -m "not slow"` skips them).
+
 ## Sound
 
 Short sound effects come from `assets/sounds/bajoran/` (one WAV per event, see

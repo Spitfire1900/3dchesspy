@@ -384,14 +384,54 @@ def _clamp(value: float, lo: float, hi: float) -> float:
 class Chess3D:
     """The game: three stacked boards, click-to-move, one fixed camera."""
 
-    def __init__(self, host_module) -> None:
+    # Per-mode knobs: chess3d.modes.standard subclasses this and overrides them.
+    TITLE = 'PROMENADE // DEEP SPACE 9  THREE-DIMENSIONAL CHESS'
+    TITLE_TEXT = 'PROMENADE  //  DEEP SPACE 9  \u00b7  THREE-DIMENSIONAL CHESS'
+    HELP_TITLE = '3Dc Chess - Help'
+    CARD_INTRO = (
+        'New to 3Dc? Click any piece',
+        'to see how it moves, then a',
+        'glowing square to play.',
+    )
+    LEVELS = (0, 1, 2)  # board levels that exist
+    FRAME_COLOR = None  # index into FRAME_RGB for every board (None: one colour per level)
+    PROMOTION_CHOICES = PROMOTABLE
+    HELP_SECTIONS = HELP_SECTIONS
+    PIECE_GUIDE = PIECE_GUIDE
+    PIECE_ORDER = PIECE_ORDER
+    CAM_CENTER, CAM_YAW, CAM_PITCH, CAM_DIST = CAM_CENTER, CAM_YAW, CAM_PITCH, CAM_DIST
+    MIN_DIST, MAX_DIST = MIN_DIST, MAX_DIST
+    HORIZONTAL_FOV, VERTICAL_FOV = HORIZONTAL_FOV, VERTICAL_FOV
+    LEGEND_ENTRIES = (
+        (SELECT_HALO, 'Selected piece'),
+        (MOVE_MARKER, 'Valid move'),
+        (LEVEL_MARKER, 'Other board'),
+        (CAPTURE_MARKER, 'Capture'),
+    )
+    SETTINGS_ROWS = (
+        ('sound', 'Sound effects'),
+        ('volume', 'Volume'),
+        ('music', 'Ambient music'),
+        ('music_volume', 'Ambient volume'),
+        ('animations', 'Animate moves'),
+        ('guides', 'Cross-board light beams'),
+        ('glow', 'Pulsing highlights'),
+    )
+
+    def _new_game(self):
+        return Game()
+
+    def _is_light_square(self, pos: tuple[int, int, int]) -> bool:
+        return (pos[1] + pos[2]) % 2 == 0
+
+    def __init__(self, host_module, app=None) -> None:
         # Ursina calls __main__.update()/__main__.input() every frame/event;
         # expose our bound methods there before the engine starts.
         host_module.update = self.update
         host_module.input = self.input
 
-        self.app = Ursina(
-            title='PROMENADE // DEEP SPACE 9  THREE-DIMENSIONAL CHESS',
+        self.app = app or Ursina(
+            title=self.TITLE,
             borderless=False,
             fullscreen=False,
             development_mode=False,
@@ -413,7 +453,7 @@ class Chess3D:
         )
         Text.default_font = FONT_PATH
 
-        self.game = Game()
+        self.game = self._new_game()
         self.selected: Piece | None = None
         self.inspected: Piece | None = None  # enemy piece being looked at (no moves)
         self.selected_moves: dict[tuple, Move] = {}
@@ -511,12 +551,12 @@ class Chess3D:
         self.boards = Entity(name='boards')
 
         self.squares: dict[tuple, Entity] = {}
-        for level in range(3):
+        for level in self.LEVELS:
             self._build_board_frame(level)
             for rank in range(8):
                 for file in range(8):
                     pos = (level, rank, file)
-                    name = 'light' if (rank + file) % 2 == 0 else 'dark'
+                    name = 'light' if self._is_light_square(pos) else 'dark'
                     variant = (level * 7 + rank * 13 + file * 5) % 4
                     square = Entity(
                         parent=self.boards,
@@ -596,7 +636,8 @@ class Chess3D:
         colour, finials, brass columns and the light pool on the deck."""
         base_y = level * LEVEL_GAP
         cx, cz = level * BOARD_DX, level * BOARD_DZ
-        rgb, edge_rgb = FRAME_RGB[level], FRAME_EDGE_RGB[level]
+        ci = level if self.FRAME_COLOR is None else self.FRAME_COLOR
+        rgb, edge_rgb = FRAME_RGB[ci], FRAME_EDGE_RGB[ci]
         half = SLAB / 2
 
         slab = Entity(
@@ -802,7 +843,7 @@ class Chess3D:
         self._build_logo(left)
         Text(  # one engraved line of chrome, top centre; no subtitle
             parent=camera.ui,
-            text='PROMENADE  //  DEEP SPACE 9  \u00b7  THREE-DIMENSIONAL CHESS',
+            text=self.TITLE_TEXT,
             origin=(0, 0.5),
             position=Vec2(0, 0.49),
             scale=1.25,
@@ -840,7 +881,7 @@ class Chess3D:
             scale=1.1,
             color=TEXT_MAIN,
         )
-        for index, piece_type in enumerate(PROMOTABLE):
+        for index, piece_type in enumerate(self.PROMOTION_CHOICES):
             button = Button(
                 parent=self.promo_panel,
                 text=piece_type.value.capitalize(),
@@ -1094,13 +1135,7 @@ class Chess3D:
     def _build_legend(self, right: Vec2) -> None:
         x_center = right.x - 0.03 - 0.15
         legend = self._panel(Vec2(x_center, -0.135), (0.30, 0.24))
-        entries = (
-            (SELECT_HALO, 'Selected piece'),
-            (MOVE_MARKER, 'Valid move'),
-            (LEVEL_MARKER, 'Other board'),
-            (CAPTURE_MARKER, 'Capture'),
-        )
-        for i, (swatch, label) in enumerate(entries):
+        for i, (swatch, label) in enumerate(self.LEGEND_ENTRIES):
             y = 0.065 - i * 0.043
             Entity(
                 parent=legend,
@@ -1187,6 +1222,9 @@ class Chess3D:
         divider(left_bar, 0.26)
         self._bar_button(left_bar, 'Settings', 'gear', 0.355, 0.19, self._toggle_settings)
 
+        self._build_right_bar(right, divider)
+
+    def _build_right_bar(self, right: Vec2, divider) -> None:
         right_bar = self._panel(Vec2(right.x - 0.03 - 0.5 / 2, -0.449), (0.5, 0.056))
         self._bar_button(right_bar, 'Tutorial', 'help', -0.155, 0.19, self._tut_start)
         divider(right_bar, -0.06)
@@ -1203,17 +1241,8 @@ class Chess3D:
             'glow': True,
         }
         self.settings_panel = self._panel(Vec2(0, 0.02), (0.56, 0.54), alpha=244)
-        rows = (
-            ('sound', 'Sound effects'),
-            ('volume', 'Volume'),
-            ('music', 'Ambient music'),
-            ('music_volume', 'Ambient volume'),
-            ('animations', 'Animate moves'),
-            ('guides', 'Cross-board light beams'),
-            ('glow', 'Pulsing highlights'),
-        )
         self.settings_buttons = {}
-        for i, (key, label) in enumerate(rows):
+        for i, (key, label) in enumerate(self.SETTINGS_ROWS):
             y = 0.21 - i * 0.06
             Text(
                 parent=self.settings_panel,
@@ -1504,7 +1533,7 @@ class Chess3D:
         panel = self.help_panel
         Text(
             parent=panel,
-            text='3Dc Chess - Help',
+            text=self.HELP_TITLE,
             origin=(-0.5, 0.5),
             position=(-w / 2 + 0.04, h / 2 - 0.035),
             scale=1.5,
@@ -1519,7 +1548,7 @@ class Chess3D:
             color=TEXT_DIM,
         )
         self.help_tabs: list[Button] = []
-        for i, section in enumerate(HELP_SECTIONS):
+        for i, section in enumerate(self.HELP_SECTIONS):
             tab = self._nav_button(
                 panel,
                 section.title,
@@ -1546,10 +1575,10 @@ class Chess3D:
         )
         # Piece buttons, shown on the "The Pieces" page only.
         self.help_piece_buttons: list[Button] = []
-        for i, piece_type in enumerate(PIECE_ORDER):
+        for i, piece_type in enumerate(self.PIECE_ORDER):
             button = self._nav_button(
                 panel,
-                PIECE_GUIDE[piece_type].name,
+                self.PIECE_GUIDE[piece_type].name,
                 (-0.135 + (i % 4) * 0.215, -0.1 - (i // 4) * 0.06),
                 (0.2, 0.05),
                 partial(self._open_lesson, piece_type, True),
@@ -1582,8 +1611,8 @@ class Chess3D:
         self.help_panel.enabled = False
 
     def _set_help_section(self, index: int) -> None:
-        self._help_index = index % len(HELP_SECTIONS)
-        section = HELP_SECTIONS[self._help_index]
+        self._help_index = index % len(self.HELP_SECTIONS)
+        section = self.HELP_SECTIONS[self._help_index]
         for i, tab in enumerate(self.help_tabs):
             active = i == self._help_index
             tab.color = color.rgba32(176, 122, 40, 255) if active else color.rgba32(66, 30, 46, 255)
@@ -1684,12 +1713,12 @@ class Chess3D:
         self.lesson_panel.enabled = True
 
     def _refresh_lesson(self) -> None:
-        lesson = PIECE_GUIDE[self._lesson_type]
+        lesson = self.PIECE_GUIDE[self._lesson_type]
         side = 'white' if self._lesson_white else 'black'
         self.lesson_preview.texture = _asset('previews', f'{self._lesson_type.value}_{side}.png')
         self.lesson_title.text = lesson.name
         self.lesson_role.text = lesson.role
-        facts = [f'Boards: {lesson.reach}']
+        facts = [f'Boards: {lesson.reach}'] if lesson.reach else []
         if lesson.like:
             facts.append(f'Like: {lesson.like}')
         self.lesson_facts.text = '\n'.join(facts)
@@ -1704,8 +1733,9 @@ class Chess3D:
         self._refresh_lesson()
 
     def _step_lesson(self, step: int) -> None:
-        index = PIECE_ORDER.index(self._lesson_type)
-        self._lesson_type = PIECE_ORDER[(index + step) % len(PIECE_ORDER)]
+        order = self.PIECE_ORDER
+        index = order.index(self._lesson_type)
+        self._lesson_type = order[(index + step) % len(order)]
         self._lesson_tab = 0
         self._refresh_lesson()
 
@@ -1715,7 +1745,7 @@ class Chess3D:
     def _lesson_to_help(self) -> None:
         self.lesson_panel.enabled = False
         self._set_help_section(
-            HELP_SECTIONS.index(next(s for s in HELP_SECTIONS if s.key == 'pieces'))
+            self.HELP_SECTIONS.index(next(s for s in self.HELP_SECTIONS if s.key == 'pieces'))
         )
         self.help_panel.enabled = True
 
@@ -1752,7 +1782,7 @@ class Chess3D:
         elif key in ('scroll up', 'scroll down'):
             if not self._modal_open():
                 factor = 0.9 if key == 'scroll up' else 1 / 0.9
-                self.cam_dist = min(MAX_DIST, max(MIN_DIST, self.cam_dist * factor))
+                self.cam_dist = min(self.MAX_DIST, max(self.MIN_DIST, self.cam_dist * factor))
                 self._apply_camera()
         elif key in ('r', 'home'):
             self._reset_view()
@@ -1768,7 +1798,11 @@ class Chess3D:
             elif self.tutorial is not None:
                 self._tut_exit()
             else:
-                application.quit()
+                self._leave()
+
+    def _leave(self) -> None:
+        """Esc on the bare board: quit (modes launched from a menu return to it)."""
+        application.quit()
 
     def _ui_point(self, world: Vec3) -> Vec2 | None:
         """Project a world point to camera.ui coordinates (None if behind the camera)."""
@@ -2134,13 +2168,7 @@ class Chess3D:
             self.card_hint.text = ''
             self.card_preview.enabled = False
             self.card_preview_frame.enabled = False
-            self.card_role.text = '\n'.join(
-                (
-                    'New to 3Dc? Click any piece',
-                    'to see how it moves, then a',
-                    'glowing square to play.',
-                )
-            )
+            self.card_role.text = '\n'.join(self.CARD_INTRO)
             for line in self.card_moves:
                 line.text = ''
             self.card_reach.text = ''
@@ -2149,7 +2177,7 @@ class Chess3D:
             return
         white = piece.color is Color.WHITE
         side = 'white' if white else 'black'
-        lesson = PIECE_GUIDE[piece.type]
+        lesson = self.PIECE_GUIDE[piece.type]
         self.card_title.text = PIECE_NAMES[piece.type]
         self.card_title.color = color.rgb32(244, 216, 162) if white else color.rgb32(176, 132, 168)
         owner = 'White' if white else 'Black'
@@ -2167,12 +2195,12 @@ class Chess3D:
         self.card_role.text = wrap((lesson.role,), 34)
         for i, line in enumerate(self.card_moves):
             line.text = lesson.glance[i] if i < len(lesson.glance) else ''
-        self.card_reach.text = f'Boards: {lesson.reach}'
+        self.card_reach.text = f'Boards: {lesson.reach}' if lesson.reach else ''
         self.card_more.text = f'Learn more: {lesson.name}'
         self.card_more.text_entity.color = TEXT_MAIN
 
     def _update_minimaps(self) -> None:
-        for level in range(3):
+        for level in self.LEVELS:
             cells = self.minimap_cells[level]
             dots = self.minimap_dots[level]
             selection = self.minimap_sel[level]
@@ -2256,10 +2284,10 @@ class Chess3D:
     # ---------------------------------------------------------------- camera
 
     def _reset_view(self, apply: bool = True) -> None:
-        self.cam_yaw = CAM_YAW
-        self.cam_pitch = CAM_PITCH
-        self.cam_dist = CAM_DIST
-        self.cam_target = Vec3(CAM_CENTER)
+        self.cam_yaw = self.CAM_YAW
+        self.cam_pitch = self.CAM_PITCH
+        self.cam_dist = self.CAM_DIST
+        self.cam_target = Vec3(self.CAM_CENTER)
         if apply:
             self._apply_camera()
 
@@ -2286,12 +2314,9 @@ class Chess3D:
                 scale = self.cam_dist * 0.4
                 self.cam_target = self.cam_target - right * d.x * scale - fwd * d.y * scale
                 lim = 6.0 + 0.14 * self.cam_dist  # tighter when zoomed in
-                self.cam_target.x = min(
-                    CAM_CENTER.x + lim, max(CAM_CENTER.x - lim, self.cam_target.x)
-                )
-                self.cam_target.z = min(
-                    CAM_CENTER.z + lim, max(CAM_CENTER.z - lim, self.cam_target.z)
-                )
+                centre = self.CAM_CENTER
+                self.cam_target.x = min(centre.x + lim, max(centre.x - lim, self.cam_target.x))
+                self.cam_target.z = min(centre.z + lim, max(centre.z - lim, self.cam_target.z))
                 self._apply_camera()
 
     def _apply_camera(self) -> None:
@@ -2299,8 +2324,8 @@ class Chess3D:
         # Keep the whole three-board stack in view at any window shape: the
         # lens is at least HORIZONTAL_FOV wide and at least VERTICAL_FOV tall.
         aspect = window.aspect_ratio
-        t_h = tan(radians(HORIZONTAL_FOV) / 2)
-        t_v = tan(radians(VERTICAL_FOV) / 2)
+        t_h = tan(radians(self.HORIZONTAL_FOV) / 2)
+        t_v = tan(radians(self.VERTICAL_FOV) / 2)
         camera.fov = degrees(2 * atan(max(t_h, t_v * aspect)))
         yaw = radians(self.cam_yaw)
         pitch = radians(self.cam_pitch)

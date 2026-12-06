@@ -90,7 +90,7 @@ LESSONS: tuple[Lesson, ...] = (
         pieces=((P.BISHOP, W, (1, 1, 1)), (P.KNIGHT, B, (1, 4, 4))),
         goal=_lands_on((1, 4, 4)),
         retry='Bishops only travel diagonally. Aim for the knight.',
-        done='Diagonals are the bishop\'s road.',
+        done="Diagonals are the bishop's road.",
     ),
     Lesson(
         title='The knight',
