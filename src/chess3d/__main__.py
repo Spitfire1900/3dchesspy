@@ -1,32 +1,26 @@
-"""Entry point: ``poetry run python -m chess3d`` or the ``3dchesspy`` script.
+"""Entry point: ``poetry run python -m chess3d`` or the ``3dchesspy`` script."""
 
-``--mode standard`` (or ``CHESS3D_MODE=standard``) starts straight into Standard Chess.
-"""
-
+import argparse
 import os
 import sys
 
 from chess3d.app import Chess3D
-
-
-def _selected_mode(argv: list[str]) -> str:
-    for i, arg in enumerate(argv):
-        if arg == '--mode' and i + 1 < len(argv):
-            return argv[i + 1]
-        if arg.startswith('--mode='):
-            return arg.split('=', 1)[1]
-    return os.environ.get('CHESS3D_MODE', '')
+from chess3d.modes import MODE_IDS
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(prog='chess3d')
+    parser.add_argument(
+        '--mode',
+        choices=MODE_IDS,
+        help='skip the home screen and start this mode (or set CHESS3D_MODE)',
+    )
+    args, _ = parser.parse_known_args()
+    if args.mode:
+        os.environ['CHESS3D_MODE'] = args.mode
     # Ursina discovers per-frame callbacks on the __main__ module, so hand
     # our bound update()/input() over before the engine starts.
     host = sys.modules['__main__']
-    if _selected_mode(sys.argv[1:]).lower() == 'standard':
-        from chess3d.modes.standard import launch_standard
-
-        launch_standard(host_module=host).run()
-        return
     game = Chess3D(host)
     game.run()
 

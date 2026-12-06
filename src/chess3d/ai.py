@@ -104,7 +104,7 @@ def _ordered(game: Game, color: Color) -> list[tuple[Move, PieceType | None]]:
     return [(m, p) for _, m, p in moves]
 
 
-def _negamax(game, depth, alpha, beta, ply, color, deadline) -> float:
+def _negamax(game, depth, alpha, beta, ply, color, deadline, evaluate_fn=None) -> float:
     if time.monotonic() > deadline:
         raise _Timeout
     if game.state is GameState.DRAW:
@@ -112,12 +112,14 @@ def _negamax(game, depth, alpha, beta, ply, color, deadline) -> float:
     if game.state is not GameState.PLAYING:
         return -(_WIN - ply)  # side to move has lost
     if depth == 0:
-        return evaluate(game, color)
+        return (evaluate_fn or evaluate)(game, color)
     best = -_WIN
     for move, promo in _ordered(game, color):
         game.apply_move(move, promo)
         try:
-            score = -_negamax(game, depth - 1, -beta, -alpha, ply + 1, color.other, deadline)
+            score = -_negamax(
+                game, depth - 1, -beta, -alpha, ply + 1, color.other, deadline, evaluate_fn
+            )
         finally:
             game.undo_move()
         best = max(best, score)
@@ -127,8 +129,14 @@ def _negamax(game, depth, alpha, beta, ply, color, deadline) -> float:
     return best
 
 
-def choose_move(game: Game, level: Level, seed: int | None = None) -> Choice | None:
-    """Pick a move for the side to move on ``game`` (which is left unchanged)."""
+def choose_move(
+    game: Game, level: Level, seed: int | None = None, evaluate_fn=None
+) -> Choice | None:
+    """Pick a move for the side to move on ``game`` (which is left unchanged).
+
+    ``game`` may be any engine with the :class:`Game` API; ``evaluate_fn(game, color)``
+    overrides the static evaluation (used by the Tri-D variant).
+    """
     rng = random.Random(seed)
     work = snapshot(game)
     color = work.to_move
@@ -155,7 +163,9 @@ def choose_move(game: Game, level: Level, seed: int | None = None) -> Choice | N
             for i, (move, promo) in enumerate(moves):
                 work.apply_move(move, promo)
                 try:
-                    s = -_negamax(work, depth - 1, -_WIN, -alpha, 1, color.other, deadline)
+                    s = -_negamax(
+                        work, depth - 1, -_WIN, -alpha, 1, color.other, deadline, evaluate_fn
+                    )
                 finally:
                     work.undo_move()
                 s += rng.uniform(-level.noise, level.noise) if level.noise else 0.0
