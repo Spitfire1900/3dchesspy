@@ -1,0 +1,680 @@
+"""Home screen, direction C: a brass-framed 'Replimat menu' padd.
+
+Left column: the mode list (from :mod:`chess3d.modes`) plus Tutorial / Help /
+Settings / Quit as padd rows.  Right: a live render-to-texture preview of the
+selected mode (slowly turning boards), with title, tagline and spec lines.
+
+Hook: ``home_padd.start(app)`` once at the end of ``Chess3D.__init__``.  While
+the home screen is up the 3Dc scene and HUD are stashed; ``app.input`` /
+``app.update`` are bypassed (the ambience keeps playing).
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from math import atan, cos, degrees, radians, sin, tan
+from time import monotonic
+
+from panda3d.core import NodePath
+from PIL import Image, ImageDraw
+from ursina import (
+    Button,
+    Entity,
+    Text,
+    Texture,
+    Vec3,
+    application,
+    camera,
+    color,
+    destroy,
+    scene,
+    time,
+    window,
+)
+from ursina.shaders.unlit_shader import unlit_shader
+
+from chess3d import modes as registry
+from chess3d.engine import Color, Game, PieceType
+
+PV_W, PV_H = 1024, 512  # preview buffer; shown at a 2:1 viewport
+ROW_PITCH, ROW_H = 0.11, 0.098
+SYS_PITCH, SYS_H = 0.066, 0.058
+SYSTEM_ROWS = (
+    ('tutorial', 'Tutorial', 'help'),
+    ('help', 'Help', 'help'),
+    ('settings', 'Settings', 'gear'),
+    ('quit', 'Quit', 'quit'),
+)
+
+
+def _asset(*parts: str) -> str:
+    return 'assets/' + '/'.join(parts)
+
+
+# ---------------------------------------------------------------- textures
+def _glyph_texture(kind: str, rgb) -> Texture:
+    """Tiny procedural mode glyphs: cascade of boards / one board / delta."""
+    n, ss = 64, 4
+    img = Image.new('RGBA', (n * ss, n * ss), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    c = (*rgb, 255)
+    w = 5 * ss
+    if kind == '3dc':
+        for i in range(3):
+            x, y = (8 + i * 12) * ss, (40 - i * 12) * ss
+            box = (x, y, x + 28 * ss, y + 14 * ss)
+            d.polygon([(box[0] + 6 * ss, box[1]), (box[2], box[1]), (box[2] - 6 * ss, box[3]),
+                       (box[0], box[3])], outline=c, width=w)  # fmt: skip
+    elif kind == 'standard':
+        s = 10 * ss
+        for r in range(4):
+            for f in range(4):
+                if (r + f) % 2 == 0:
+                    d.rectangle((12 * ss + f * s, 12 * ss + r * s, 12 * ss + (f + 1) * s - 1,
+                                 12 * ss + (r + 1) * s - 1), fill=c)  # fmt: skip
+        d.rectangle((12 * ss, 12 * ss, 52 * ss, 52 * ss), outline=c, width=3 * ss)
+    else:  # delta (a starfleet-ish arrowhead)
+        d.polygon([(32 * ss, 6 * ss), (56 * ss, 56 * ss), (32 * ss, 44 * ss), (8 * ss, 56 * ss)],
+                  outline=c, width=w)  # fmt: skip
+    return Texture(img.resize((n, n), Image.LANCZOS))
+
+
+def _backdrop_texture() -> Texture:
+    """Aubergine-to-burgundy gradient with faint deck-plating lines."""
+    w, h = 320, 200
+    img = Image.new('RGB', (w, h))
+    px = img.load()
+    for y in range(h):
+        for x in range(w):
+            t = y / h
+            u = abs(x / w - 0.5) * 2
+            vig = 1 - 0.45 * u * u
+            px[x, y] = (int((40 - 18 * t) * vig + 8), int((14 - 6 * t) * vig + 4),
+                        int((34 - 12 * t) * vig + 8))  # fmt: skip
+    d = ImageDraw.Draw(img, 'RGBA')
+    for x in range(0, w, 20):
+        d.line((x, 0, x, h), fill=(255, 190, 110, 9))
+    for y in range(0, h, 20):
+        d.line((0, y, w, y), fill=(255, 190, 110, 9))
+    return Texture(img.resize((w * 3, h * 3), Image.BILINEAR))
+
+
+def _board_texture(cells: int) -> Texture:
+    """cells x cells checker built from the game's own square textures."""
+    from pathlib import Path
+
+    root = Path(application.asset_folder) / 'assets' / 'squares'
+    light = Image.open(root / 'light_0.png').convert('RGB').resize((64, 64))
+    dark = Image.open(root / 'dark_0.png').convert('RGB').resize((64, 64))
+    img = Image.new('RGB', (cells * 64, cells * 64))
+    for r in range(cells):
+        for f in range(cells):
+            img.paste(light if (r + f) % 2 == 0 else dark, (f * 64, r * 64))
+    return Texture(img)
+
+
+# ---------------------------------------------------------- preview scenes
+class Preview:
+    """Offscreen camera + scene graph rendered into a texture for a UI quad."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+        base = application.base
+        self.np = NodePath('padd_preview')  # NOT under render: invisible to the main view
+        self.buf = base.win.make_texture_buffer('padd_pv', PV_W, PV_H)
+        self.buf.set_sort(-20)
+        self.buf.set_clear_color((0.07, 0.02, 0.07, 1))
+        self.buf.set_clear_color_active(True)
+        self.texture = self.buf.get_texture()
+        self.cam_pivot = Entity()
+        self.cam_pivot.reparent_to(self.np)
+        self.cam_node = base.make_camera(self.buf, scene=self.np, lens=None)
+        self.cam_node.reparent_to(self.cam_pivot)
+        lens = self.cam_node.node().get_lens()
+        lens.set_aspect_ratio(PV_W / PV_H)
+        lens.set_near_far(1.0, 400.0)
+        from chess3d.app import _asset as game_asset
+        from chess3d.app import _glow
+
+        for scale, rgba in ((190, (90, 120, 230, 70)), (80, (170, 205, 255, 80)),
+                            (28, (240, 248, 255, 130))):  # fmt: skip
+            g = _glow(Entity(parent=self.cam_pivot, model='quad', texture=game_asset('glow.png'),
+                             color=color.rgba32(*rgba), scale=scale, position=(34, 20, 160)),
+                      order=1)  # fmt: skip
+            g.set_depth_test(False)
+        self.stages: dict[str, Entity] = {}
+        self.current: str | None = None
+        self.spin = 0.0
+        self.rig = {
+            '3dc': dict(yaw=220.5, pitch=24.0, dist=50.0, fov=23, lift=2.6, sway=14.0),
+            'standard': dict(yaw=205.0, pitch=34.0, dist=21.0, fov=24, lift=0.2, sway=24.0),
+            'startrek': dict(yaw=215.0, pitch=26.0, dist=34.0, fov=27, lift=1.8, sway=22.0),
+        }
+
+    # -- building blocks (kept tiny; the look matches the game's board frame)
+    def _studio(self, entity: Entity, gloss=60.0, spec=0.6, refl=0.3, metal=0.0, expo=1.15):
+        from chess3d.shaders import studio_shader
+
+        entity.shader = studio_shader
+        entity.set_shader_input('gloss', gloss)
+        entity.set_shader_input('spec_amount', spec)
+        entity.set_shader_input('reflectivity', refl)
+        entity.set_shader_input('rim_amount', 0.25)
+        entity.set_shader_input('exposure', expo)
+        if metal:
+            entity.set_shader_input('metal', metal)
+        return entity
+
+    def _brass(self, parent, **kw):
+        from chess3d.app import BRASS_RGB, _white_texture
+
+        e = Entity(parent=parent, color=color.rgb32(*BRASS_RGB), texture=_white_texture(), **kw)
+        return self._studio(e, 70.0, 0.9, 0.55, 1.0, 1.0)
+
+    def _board(self, parent, cells, center, rgb, edge_rgb, dark=False):
+        """Stone slab, checker top, brass rails and a glowing inlay line."""
+        from chess3d.app import _asset as game_asset
+        from chess3d.app import _glow
+
+        cx, cy, cz = center
+        slab_edge = cells + 0.4
+        slab = Entity(parent=parent, model='cube', texture=game_asset('slab_stone.png'),
+                      scale=(slab_edge, 0.8, slab_edge), position=(cx, cy - 0.6, cz))  # fmt: skip
+        slab.texture_scale = (2, 1)
+        self._studio(slab, 40.0, 0.25, 0.12)
+        top = Entity(parent=parent, model='plane', texture=_board_texture(cells),
+                     scale=(cells, 1, cells), position=(cx, cy + 0.0, cz))  # fmt: skip
+        self._studio(top, 90.0, 0.4, 0.2, expo=1.35)
+        half = slab_edge / 2
+        for sgn in (-1, 1):
+            for horiz in (True, False):
+                rs = (slab_edge + 0.1, 0.26, 0.26) if horiz else (0.26, 0.26, slab_edge + 0.1)
+                ls = (cells - 0.1, 0.03, 0.07) if horiz else (0.07, 0.03, cells - 0.1)
+                off, lo = sgn * (half + 0.02), sgn * (half - 0.26)
+                rp = (cx, cy - 0.1, cz + off) if horiz else (cx + off, cy - 0.1, cz)
+                lp = (cx, cy - 0.015, cz + lo) if horiz else (cx + lo, cy - 0.015, cz)
+                self._brass(parent, model='cube', scale=rs, position=rp)
+                Entity(parent=parent, model='cube', color=color.rgba32(*edge_rgb, 255),
+                       scale=ls, position=lp, shader=unlit_shader)  # fmt: skip
+                _glow(Entity(parent=parent, model='cube', color=color.rgba32(*rgb, 120),
+                             scale=(ls[0] + (0 if horiz else 0.34), 0.3, ls[2] + (0.34 if horiz else 0)),
+                             position=lp, texture=game_asset('glow_square.png')), order=3)  # fmt: skip
+        for sx in (-1, 1):
+            for sz in (-1, 1):
+                self._brass(parent, model='sphere', scale=0.34,
+                            position=(cx + sx * (half + 0.02), cy - 0.02, cz + sz * (half + 0.02)))  # fmt: skip
+
+    def _pillars(self, parent, x, y0, y1, z, edge_rgb):
+        h = y1 - y0
+        self._brass(parent, model='cube', scale=(0.26, h, 0.26), position=(x, y0 + h / 2, z))
+        Entity(parent=parent, model='cube', color=color.rgba32(*edge_rgb, 235),
+               scale=(0.05, h, 0.05), position=(x, y0 + h / 2, z - 0.14), shader=unlit_shader)  # fmt: skip
+
+    def _piece(self, parent, ptype, col, x, y, z, scale=1.2):
+        from chess3d.app import _asset as game_asset
+        from chess3d.app import _soft, apply_piece_material
+        from chess3d.pieces3d import build_piece_mesh
+
+        yaw = {PieceType.KNIGHT: -45.0, PieceType.CANNON: -45.0}.get(ptype, 0.0)
+        root = Entity(parent=parent, position=(x, y + 0.025, z), scale=scale,
+                      rotation_y=yaw + (0 if col is Color.WHITE else 180))  # fmt: skip
+        build_piece_mesh(root, ptype, col)
+        apply_piece_material(root, col is Color.WHITE)
+        sh = Entity(parent=parent, model='plane', texture=game_asset('shadow_soft.png'),
+                    color=color.rgba32(0, 0, 8, 130), shader=unlit_shader,
+                    position=(x - 0.2, y + 0.012, z - 0.15), scale=(1.0 * scale / 1.2, 1, 1.2 * scale / 1.2))  # fmt: skip
+        _soft(sh, order=10)
+
+    def _backdrop(self, parent, floor_rgb, extent=26):
+        """Celestial-Temple glow far behind, and a coloured light pool on the deck."""
+        from chess3d.app import _asset as game_asset
+        from chess3d.app import _glow
+
+        _glow(Entity(parent=parent, model='plane', texture=game_asset('glow.png'),
+                     color=color.rgba32(*floor_rgb, 100), scale=(extent, 1, extent),
+                     position=(0, -2.25, 0)), order=2)  # fmt: skip
+
+    # -- the three mode scenes
+    def _build(self, mode_id: str) -> Entity:
+        from chess3d.app import (BOARD_DX, BOARD_DZ, CAM_CENTER, FRAME_EDGE_RGB, FRAME_RGB,
+                                 LEVEL_GAP)  # fmt: skip
+
+        stage = Entity(parent=self.stage_root)
+        if mode_id == '3dc':
+            piv = CAM_CENTER
+            g = Game()
+            for lv in range(3):
+                cx, cy, cz = lv * BOARD_DX - piv.x, lv * LEVEL_GAP - piv.y, lv * BOARD_DZ - piv.z
+                self._board(stage, 8, (cx, cy, cz), FRAME_RGB[lv], FRAME_EDGE_RGB[lv])
+                if lv:
+                    for sx in (-1, 1):
+                        self._pillars(stage, cx + sx * 4.2, cy - LEVEL_GAP - 0.6, cy - 0.2,
+                                      cz - 4.2, FRAME_EDGE_RGB[lv])  # fmt: skip
+            for p in g.pieces:
+                lv, r, f = p.pos
+                self._piece(stage, p.type, p.color, f - 3.5 + lv * BOARD_DX - piv.x,
+                            lv * LEVEL_GAP - piv.y, r - 3.5 + lv * BOARD_DZ - piv.z)  # fmt: skip
+            self._backdrop(stage, (246, 170, 80), 34)
+        elif mode_id == 'standard':
+            g = Game()
+            self._board(stage, 8, (0, 0, 0), FRAME_RGB[1], FRAME_EDGE_RGB[1])
+            for p in g.pieces:
+                lv, r, f = p.pos
+                if lv == 1:
+                    self._piece(stage, p.type, p.color, f - 3.5, 0, r - 3.5)
+            self._backdrop(stage, (44, 190, 176), 20)
+        else:  # startrek: three 4x4 tiers on pillars, four 2x2 attack boards
+            gap = 5.0
+            for lv in range(3):
+                y = lv * gap
+                self._board(stage, 4, (0, y, 0), FRAME_RGB[2 - lv], FRAME_EDGE_RGB[2 - lv])
+                if lv:
+                    for sx in (-1, 1):
+                        self._pillars(stage, sx * 2.1, y - gap - 0.6, y - 0.2, -2.1,
+                                      FRAME_EDGE_RGB[2 - lv])  # fmt: skip
+            for i, (ax, az, ay) in enumerate(((-4.4, -4.4, 2.5), (4.4, -4.4, 2.5),
+                                              (-4.4, 4.4, 7.5), (4.4, 4.4, 7.5))):  # fmt: skip
+                self._board(stage, 2, (ax, ay, az), (214, 52, 66), (255, 140, 140))
+            kinds = (PieceType.ROOK, PieceType.KNIGHT, PieceType.BISHOP, PieceType.QUEEN)
+            for lv in range(3):
+                for i, k in enumerate(kinds):
+                    self._piece(stage, k, Color.WHITE if lv != 1 else Color.BLACK,
+                                i - 1.5, lv * gap, -1.5 + (lv % 2) * 3, scale=1.1)  # fmt: skip
+            self._backdrop(stage, (214, 52, 66), 30)
+        return stage
+
+    def show(self, mode_id: str) -> None:
+        if not hasattr(self, 'stage_root'):
+            self.stage_root = Entity()
+            self.stage_root.reparent_to(self.np)
+        if mode_id not in self.stages:
+            try:
+                self.stages[mode_id] = self._build(mode_id)
+            except Exception as exc:  # noqa: BLE001 - a broken preview must not kill the menu
+                print('preview build failed:', mode_id, exc, file=sys.stderr)
+                self.stages[mode_id] = Entity(parent=self.stage_root)
+        for key, stage in self.stages.items():
+            stage.enabled = key == mode_id
+        self.current = mode_id
+        self.spin = 0.0
+        self.update(0.0)  # camera_pos must exist before the first render
+
+    def update(self, dt: float) -> None:
+        if self.current is None:
+            return
+        rig = self.rig.get(self.current, self.rig['standard'])
+        self.spin += dt
+        yaw = rig['yaw'] + rig['sway'] * sin(self.spin * 0.35) + self.spin * 3.0
+        pitch = radians(rig['pitch'])
+        yawr = radians(yaw)
+        stage = self.stages[self.current]
+        stage.rotation_y = 0
+        lens = self.cam_node.node().get_lens()
+        lens.set_fov(degrees(2 * atan(tan(radians(rig['fov']) / 2) * PV_W / PV_H)))
+        off = Vec3(sin(yawr) * cos(pitch), sin(pitch), cos(yawr) * cos(pitch)) * rig['dist']
+        self.cam_pivot.position = off + Vec3(0, rig['lift'], 0)
+        self.cam_pivot.rotation = (rig['pitch'], yaw - 180.0, 0)
+        self.np.set_shader_input('camera_pos', Vec3(*self.cam_pivot.world_position))
+
+    def destroy(self) -> None:
+        try:
+            application.base.graphics_engine.remove_window(self.buf)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+# ------------------------------------------------------------------- screen
+class HomeScreen:
+    def __init__(self, app) -> None:
+        self.app = app
+        self.active = False
+        self.selected = 0
+        self.items: list[tuple[str, str]] = [('mode', m.id) for m in registry.MODES] + [
+            ('sys', key) for key, _, _ in SYSTEM_ROWS
+        ]
+        self.root: Entity | None = None
+        self.preview: Preview | None = None
+        self._stashed: list[Entity] = []
+        self._teardown = None
+        self._aspect = 0.0
+        self._flash_until = 0.0
+
+    # ----------------------------------------------------- game stash/restore
+    def _suspend_game(self) -> None:
+        if self._stashed:
+            return
+        skip = {camera, camera.ui, self.root}
+        for e in list(scene.entities):
+            if e in skip or not e.enabled:
+                continue
+            if e.parent in (scene, camera.ui):
+                self._stashed.append(e)
+        kept = []
+        for e in self._stashed:
+            if e.is_empty() or e.is_singleton():
+                continue
+            e.enabled = False
+            kept.append(e)
+        self._stashed = kept
+
+    def resume_game(self) -> None:
+        """Leave the home screen and show the 3Dc scene again."""
+        self._close_ui()
+        for e in self._stashed:
+            e.enabled = True
+        self._stashed = []
+        self.active = False
+        self.app._apply_camera()
+        self.app._relayout()
+
+    # ------------------------------------------------------------ show / hide
+    def show(self) -> None:
+        if self._teardown:
+            try:
+                self._teardown()
+            except Exception as exc:  # noqa: BLE001
+                print('mode teardown failed:', exc, file=sys.stderr)
+            self._teardown = None
+        if self.active:
+            self._close_ui()
+        self.active = True
+        self._suspend_game()
+        self._build_ui()
+        self._select(self.selected, quiet=True)
+
+    def _close_ui(self) -> None:
+        if self.root is not None:
+            destroy(self.root)
+            self.root = None
+        if self.preview is not None:
+            self.preview.destroy()
+            self.preview = None
+
+    # -------------------------------------------------------------------- UI
+    def _build_ui(self) -> None:
+        from chess3d.app import (BRASS_LIGHT_RGB, BRASS_RGB, BUTTON_ON, LABEL_TEXT, TEXT_DIM,
+                                 TEXT_MAIN, _icon_texture)  # fmt: skip
+
+        app = self.app
+        a = self._aspect = window.aspect_ratio
+        W = a / 2
+        self.root = root = Entity(parent=camera.ui)
+        Entity(parent=root, model='quad', texture=_backdrop_texture(), scale=(a + 0.1, 1.05), z=2)
+
+        # Header
+        hx = -W + 0.05
+        Text(parent=root, text='3Dc', origin=(-0.5, 0), position=(hx + 0.0, 0.438, -0.01),
+             scale=3.4, color=color.rgb32(*BRASS_LIGHT_RGB))  # fmt: skip
+        Text(parent=root, text='PROMENADE  //  DEEP SPACE 9  //  THREE-DIMENSIONAL CHESS',
+             origin=(-0.5, 0), position=(hx + 0.2, 0.432, -0.01), scale=0.95, color=LABEL_TEXT)  # fmt: skip
+        Text(parent=root, text='SELECT A PROGRAM', origin=(-0.5, 0),
+             position=(hx + 0.2, 0.402, -0.01), scale=0.7, color=TEXT_DIM)  # fmt: skip
+        Entity(parent=root, model='quad', color=color.rgba32(*BRASS_RGB, 210),
+               scale=(a - 0.1, 0.003), position=(0, 0.375, -0.01))  # fmt: skip
+        app._glyph(root, W - 0.06, 0.43, 0.02)
+
+        # Left padd: mode rows + system rows
+        lw, lh = 0.44, 0.78
+        lx, ly = -W + 0.05 + lw / 2, -0.045
+        lp = app._panel((lx, ly), (lw, lh))
+        lp.parent = root
+        lp.position = (lx, ly, 0)
+        top = lh / 2
+        Text(parent=lp, text='PROGRAMS', origin=(-0.5, 0), position=(-lw / 2 + 0.06, top - 0.028, -0.01),
+             scale=0.75, color=TEXT_DIM)  # fmt: skip
+        self.rows: list[dict] = []
+        y = top - 0.095
+        for i, m in enumerate(registry.MODES):
+            self.rows.append(self._row(lp, i, y, lw, ROW_H, m.title, m.tagline, m.accent, m.id, True))
+            y -= ROW_PITCH
+        y -= 0.012
+        Entity(parent=lp, model='quad', color=color.rgba32(*BRASS_RGB, 180),
+               scale=(lw - 0.06, 0.002), position=(0, y + ROW_PITCH / 2 - 0.005, -0.01))  # fmt: skip
+        Text(parent=lp, text='SYSTEM', origin=(-0.5, 0), position=(-lw / 2 + 0.03, y + 0.012, -0.01),
+             scale=0.75, color=TEXT_DIM)  # fmt: skip
+        y -= 0.05
+        for j, (key, label, icon) in enumerate(SYSTEM_ROWS):
+            idx = len(registry.MODES) + j
+            self.rows.append(self._row(lp, idx, y, lw, SYS_H, label, '', (196, 146, 66), icon, False))
+            y -= SYS_PITCH
+
+        # Right: preview frame + info card
+        rx0 = lx + lw / 2 + 0.04
+        rx1 = W - 0.05
+        rw = rx1 - rx0
+        rcx = (rx0 + rx1) / 2
+        vh = min(0.46, (rw - 0.1) / 2)
+        vw = vh * 2
+        pf = app._panel((rcx, 0.355 - (vh + 0.075) / 2), (rw, vh + 0.075), alpha=235)
+        pf.parent = root
+        pf.position = (rcx, 0.355 - (vh + 0.075) / 2, 0)
+        self.preview = Preview(app)
+        shot = Entity(parent=pf, model='quad', scale=(vw, vh), z=-0.005)
+        shot.set_texture(self.preview.texture, 1)
+        self.shot = shot
+        Text(parent=pf, text='LIVE PREVIEW', origin=(-0.5, 0), position=(-vw / 2 + 0.015, vh / 2 - 0.02, -0.02),
+             scale=0.75, color=color.rgba32(246, 214, 150, 230))  # fmt: skip
+        self.pv_name = Text(parent=pf, text='', origin=(0.5, 0),
+                            position=(vw / 2 - 0.015, vh / 2 - 0.02, -0.02), scale=0.75,
+                            color=color.rgba32(246, 214, 150, 230))  # fmt: skip
+
+        ytop = 0.355 - (vh + 0.075) - 0.03
+        ih = ytop + 0.44
+        ip = app._panel((rcx, ytop - ih / 2), (rw, ih))
+        ip.parent = root
+        ip.position = (rcx, ytop - ih / 2, 0)
+        self.ip, self.iw, self.ih = ip, rw, ih
+        left = -rw / 2 + 0.035
+        self.i_title = Text(parent=ip, text='', origin=(-0.5, 0), position=(left, ih / 2 - 0.055, -0.01),
+                            scale=2.5, color=TEXT_MAIN)  # fmt: skip
+        self.i_tag = Text(parent=ip, text='', origin=(-0.5, 0), position=(left, ih / 2 - 0.105, -0.01),
+                          scale=1.05, color=TEXT_DIM)  # fmt: skip
+        self.i_status = Text(parent=ip, text='', origin=(-0.5, 0), position=(left, -ih / 2 + 0.085, -0.01),
+                             scale=0.8, color=LABEL_TEXT)  # fmt: skip
+        self.launch_btn = Button(parent=ip, text='', color=BUTTON_ON, highlight_color=color.rgba32(214, 150, 50, 255),
+                                 pressed_color=color.rgba32(240, 176, 70, 255), scale=(0.27, 0.05),
+                                 position=(left + 0.135, -ih / 2 + 0.045, -0.02))  # fmt: skip
+        self.launch_btn.on_click = self.activate
+        self.launch_lbl = Text(parent=ip, text='LAUNCH   [ENTER]', origin=(0, 0),
+                               position=(left + 0.135, -ih / 2 + 0.045, -0.03), scale=1.1,
+                               color=color.rgb32(36, 10, 22))  # fmt: skip
+        self.spec_texts: list[tuple[Text, Text]] = []
+        sx = rw * 0.08
+        for k in range(4):
+            sy = ih / 2 - 0.05 - k * 0.043
+            lab = Text(parent=ip, text='', origin=(-0.5, 0), position=(sx, sy, -0.01), scale=0.8,
+                       color=TEXT_DIM)  # fmt: skip
+            val = Text(parent=ip, text='', origin=(-0.5, 0), position=(sx + 0.17, sy, -0.01), scale=1.1,
+                       color=TEXT_MAIN)  # fmt: skip
+            self.spec_texts.append((lab, val))
+        Entity(parent=ip, model='quad', color=color.rgba32(*BRASS_RGB, 150),
+               scale=(0.002, ih - 0.1), position=(sx - 0.03, 0, -0.01))  # fmt: skip
+
+        self.hint = Text(parent=root,
+                         text='UP / DOWN  select      ENTER  launch      1-3  jump      ESC  quit',
+                         origin=(0, 0), position=(0, -0.474, -0.01), scale=0.8, color=TEXT_DIM)  # fmt: skip
+        self.flash = Text(parent=root, text='', origin=(0.5, 0), position=(W - 0.05, -0.474, -0.01),
+                          scale=0.9, color=color.rgb32(255, 150, 120))  # fmt: skip
+        self._icon_texture = _icon_texture
+
+    def _row(self, parent, idx, y, width, height, title, tagline, accent, glyph, is_mode):
+        from chess3d.app import TEXT_DIM, TEXT_MAIN
+
+        x0 = -width / 2 + 0.03
+        w = width - 0.06
+        fill = Entity(parent=parent, model='quad', color=color.rgba32(0, 0, 0, 0), scale=(w, height),
+                      position=(0, y, -0.004))  # fmt: skip
+        bar = Entity(parent=parent, model='quad', color=color.rgba32(*accent, 255),
+                     scale=(0.012, height), position=(x0 + 0.006, y, -0.008))  # fmt: skip
+        if is_mode:
+            tex = _glyph_texture(glyph, accent)
+            gs = 0.05
+        else:
+            tex = self._icon_for(glyph)
+            gs = 0.036
+        icon = Entity(parent=parent, model='quad', texture=tex, scale=(gs, gs),
+                      position=(x0 + 0.05, y, -0.01))  # fmt: skip
+        ttl = Text(parent=parent, text=title, origin=(-0.5, 0),
+                   position=(x0 + 0.095, y + (0.018 if tagline else 0), -0.01),
+                   scale=1.3 if is_mode else 1.2, color=TEXT_MAIN)  # fmt: skip
+        tag = Text(parent=parent, text=tagline, origin=(-0.5, 0), position=(x0 + 0.095, y - 0.02, -0.01),
+                   scale=0.62, color=TEXT_DIM)  # fmt: skip
+        num = Text(parent=parent, text=f'{idx + 1:02d}' if is_mode else '', origin=(0.5, 0),
+                   position=(x0 + w - 0.012, y + height / 2 - 0.016, -0.01), scale=0.62, color=TEXT_DIM)  # fmt: skip
+        btn = Button(parent=parent, text='', color=color.rgba32(0, 0, 0, 0),
+                     highlight_color=color.rgba32(0, 0, 0, 0), pressed_color=color.rgba32(255, 170, 60, 40),
+                     scale=(w, height), position=(0, y, -0.02))  # fmt: skip
+        btn.on_mouse_enter = lambda i=idx: self._select(i)
+        btn.on_click = lambda i=idx: (self._select(i, quiet=True), self.activate())
+        return dict(fill=fill, bar=bar, icon=icon, title=ttl, tag=tag, num=num, btn=btn, accent=accent)
+
+    def _icon_for(self, name):
+        from chess3d.app import _icon_texture
+
+        return _icon_texture(name)
+
+    # -------------------------------------------------------------- selection
+    def _select(self, index: int, quiet: bool = False) -> None:
+        from chess3d.app import TEXT_DIM, TEXT_MAIN
+
+        if self.root is None:
+            return
+        n = len(self.items)
+        index %= n
+        if index != self.selected and not quiet:
+            self.app.sound.play('ui_click')
+        self.selected = index
+        dark = color.rgb32(40, 12, 24)
+        for i, r in enumerate(self.rows):
+            on = i == index
+            r['fill'].color = color.rgba32(206, 148, 58, 240) if on else color.rgba32(0, 0, 0, 0)
+            r['title'].color = dark if on else TEXT_MAIN
+            r['tag'].color = color.rgb32(92, 44, 40) if on else TEXT_DIM
+            r['num'].color = color.rgb32(92, 44, 40) if on else TEXT_DIM
+            r['bar'].color = color.rgba32(*r['accent'], 255 if on else 140)
+        kind, key = self.items[index]
+        mode = registry.get(key) if kind == 'mode' else None
+        if mode is not None:
+            state = mode.availability()
+            self.i_title.text = mode.title
+            self.i_tag.text = mode.tagline
+            for (lab, val), (l, v) in zip(self.spec_texts, mode.specs, strict=False):
+                lab.text, val.text = l, v
+            self.i_status.text = {
+                registry.READY: 'STATUS:  READY',
+                registry.SOON: 'STATUS:  COMING SOON',
+                registry.MISSING: 'STATUS:  COMING SOON (MODULE NOT INSTALLED)',
+            }[state]
+            self.launch_lbl.text = 'LAUNCH   [ENTER]' if state == registry.READY else 'PREVIEW   [ENTER]'
+            self.pv_name.text = mode.title.upper()
+            self.preview.show(mode.id)
+        else:
+            info = {
+                'tutorial': ('Tutorial', 'Seven short hands-on lessons in 3Dc.', '3dc'),
+                'help': ('Help', 'The manual: pieces, boards, camera and tips.', '3dc'),
+                'settings': ('Settings', 'Music, sound, glow and volume.', '3dc'),
+                'quit': ('Quit', 'Leave the station.', None),
+            }[key]
+            self.i_title.text, self.i_tag.text = info[0], info[1]
+            for lab, val in self.spec_texts:
+                lab.text = val.text = ''
+            self.i_status.text = ''
+            self.launch_lbl.text = 'QUIT   [ENTER]' if key == 'quit' else 'OPEN   [ENTER]'
+            if info[2]:
+                self.pv_name.text = '3DC'
+                self.preview.show(info[2])
+            else:
+                self.pv_name.text = ''
+
+    def _say(self, text: str) -> None:
+        self.flash.text = text
+        self._flash_until = monotonic() + 2.5
+
+    # ----------------------------------------------------------------- launch
+    def activate(self) -> None:
+        kind, key = self.items[self.selected]
+        if kind == 'sys':
+            self._system(key)
+        else:
+            self.launch(key)
+
+    def launch(self, mode_id: str) -> None:
+        mode = registry.get(mode_id)
+        fn = mode.load() if mode else None
+        if fn is None:
+            self.app.sound.play('invalid')
+            self._say('Coming soon: that program is not installed yet.')
+            return
+        self.app.sound.play('ui_click')
+        self._close_ui()
+        self.active = False
+        self._suspend_game()
+        result = fn(self.app)
+        if mode_id == '3dc':
+            self.active = False
+        else:
+            self._teardown = result if callable(result) else None
+            self.active = False
+
+    def _system(self, key: str) -> None:
+        app = self.app
+        if key == 'quit':
+            application.quit()
+            return
+        self.resume_game()
+        {'tutorial': app._tut_start, 'help': app._toggle_help,
+         'settings': app._toggle_settings}[key]()  # fmt: skip
+
+    # ------------------------------------------------------ per-frame / input
+    def input(self, key: str) -> None:
+        if self.root is None:
+            return
+        if key in ('down arrow', 'tab', 's'):
+            self._select(self.selected + 1)
+        elif key in ('up arrow', 'shift tab', 'w'):
+            self._select(self.selected - 1)
+        elif key in ('enter', 'return', 'space'):
+            self.activate()
+        elif key == 'escape':
+            application.quit()
+        elif key in ('1', '2', '3') and int(key) <= len(registry.MODES):
+            self._select(int(key) - 1)
+            self.activate()
+
+    def update(self) -> None:
+        self.app.ambience.update(time.dt)
+        if self.root is None:
+            return
+        if abs(window.aspect_ratio - self._aspect) > 1e-3:  # window reshaped: rebuild
+            keep = self.selected
+            self._close_ui()
+            self._build_ui()
+            self._select(keep, quiet=True)
+        if self.preview is not None:
+            self.preview.update(time.dt)
+        if self.flash.text and monotonic() > self._flash_until:
+            self.flash.text = ''
+
+
+def back_to_home(app) -> None:
+    app.home.show()
+
+
+def start(app) -> None:
+    """Single startup hook: honour --mode / CHESS3D_MODE, else show the home screen."""
+    home = app.home = HomeScreen(app)
+    host = sys.modules['__main__']
+    game_input, game_update = host.input, host.update
+
+    host.input = lambda key: home.input(key) if home.active else game_input(key)
+    host.update = lambda: home.update() if home.active else game_update()
+    forced = registry.requested_mode()
+    if forced is None:
+        home.selected = 0
+        want = os.environ.get('CHESS3D_HOME_SELECT')
+        if want in registry.MODE_IDS:
+            home.selected = registry.MODE_IDS.index(want)
+        home.show()
+    elif forced != '3dc':
+        home.launch(forced)

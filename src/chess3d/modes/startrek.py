@@ -947,3 +947,18 @@ class StarTrekMode:
 def launch_startrek(app=None, on_exit=None) -> StarTrekMode:
     """Start Star Trek Tri-D chess; see the module docstring for the contract."""
     return StarTrekMode(app, on_exit).start()
+
+
+def launch_from_home(home_app):
+    """Home-screen registry entry: run the mode on the home screen's window.
+
+    Returns the teardown callable the home screen invokes before it reopens.
+    """
+    home_app.ambience.stop()  # the mode brings its own music
+    mode = launch_startrek(home_app.app, on_exit=home_app.home.show)
+
+    def teardown() -> None:
+        mode.stop()
+        home_app.ambience.start()
+
+    return teardown
