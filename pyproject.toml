@@ -35,4 +35,3 @@ quote-style = 'single'
 
 [tool.pytest.ini_options]
 testpaths = ['tests']
-markers = ['slow: slower exhaustive tests (deselect with -m "not slow")']

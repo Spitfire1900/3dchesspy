@@ -217,12 +217,6 @@ class Preview:
                 self._brass(parent, model='sphere', scale=0.34,
                             position=(cx + sx * (half + 0.02), cy - 0.02, cz + sz * (half + 0.02)))  # fmt: skip
 
-    def _pillars(self, parent, x, y0, y1, z, edge_rgb):
-        h = y1 - y0
-        self._brass(parent, model='cube', scale=(0.26, h, 0.26), position=(x, y0 + h / 2, z))
-        Entity(parent=parent, model='cube', color=color.rgba32(*edge_rgb, 235),
-               scale=(0.05, h, 0.05), position=(x, y0 + h / 2, z - 0.14), shader=unlit_shader)  # fmt: skip
-
     def _piece(self, parent, ptype, col, x, y, z, scale=1.2):
         from chess3d.app import _asset as game_asset
         from chess3d.app import _soft, apply_piece_material
@@ -250,9 +244,7 @@ class Preview:
     # -- the three mode scenes
     def _build(self, mode_id: str) -> Entity:
         from chess3d.app import (
-            BOARD_DX,
             BOARD_DZ,
-            CAM_CENTER,
             FRAME_EDGE_RGB,
             FRAME_RGB,
             LEVEL_GAP,  # fmt: skip
@@ -260,18 +252,14 @@ class Preview:
 
         stage = Entity(parent=self.stage_root)
         if mode_id == '3dc':
-            piv = CAM_CENTER
+            piv = Vec3(0, 2.89, BOARD_DZ + 0.84)  # the preview orbits this point
             g = Game()
             for lv in range(3):
-                cx, cy, cz = lv * BOARD_DX - piv.x, lv * LEVEL_GAP - piv.y, lv * BOARD_DZ - piv.z
+                cx, cy, cz = -piv.x, lv * LEVEL_GAP - piv.y, lv * BOARD_DZ - piv.z
                 self._board(stage, 8, (cx, cy, cz), FRAME_RGB[lv], FRAME_EDGE_RGB[lv])
-                if lv:
-                    for sx in (-1, 1):
-                        self._pillars(stage, cx + sx * 4.2, cy - LEVEL_GAP - 0.6, cy - 0.2,
-                                      cz - 4.2, FRAME_EDGE_RGB[lv])  # fmt: skip
             for p in g.pieces:
                 lv, r, f = p.pos
-                self._piece(stage, p.type, p.color, f - 3.5 + lv * BOARD_DX - piv.x,
+                self._piece(stage, p.type, p.color, f - 3.5 - piv.x,
                             lv * LEVEL_GAP - piv.y, r - 3.5 + lv * BOARD_DZ - piv.z)  # fmt: skip
             self._backdrop(stage, (246, 170, 80), 34)
         elif mode_id == 'standard':
@@ -282,15 +270,11 @@ class Preview:
                 if lv == 1:
                     self._piece(stage, p.type, p.color, f - 3.5, 0, r - 3.5)
             self._backdrop(stage, (44, 190, 176), 20)
-        else:  # startrek: three 4x4 tiers on pillars, four 2x2 attack boards
+        else:  # startrek: three 4x4 tiers, four 2x2 attack boards
             gap = 5.0
             for lv in range(3):
                 y = lv * gap
                 self._board(stage, 4, (0, y, 0), FRAME_RGB[2 - lv], FRAME_EDGE_RGB[2 - lv])
-                if lv:
-                    for sx in (-1, 1):
-                        self._pillars(stage, sx * 2.1, y - gap - 0.6, y - 0.2, -2.1,
-                                      FRAME_EDGE_RGB[2 - lv])  # fmt: skip
             for _i, (ax, az, ay) in enumerate(((-4.4, -4.4, 2.5), (4.4, -4.4, 2.5),
                                               (-4.4, 4.4, 7.5), (4.4, 4.4, 7.5))):  # fmt: skip
                 self._board(stage, 2, (ax, ay, az), (214, 52, 66), (255, 140, 140))
@@ -410,12 +394,15 @@ class HomeScreen:
             except Exception as exc:  # noqa: BLE001
                 print('mode teardown failed:', exc, file=sys.stderr)
             self._teardown = None
+        self.app._apply_settings()  # the mode being left may have changed them
         if self.hosted:
             self.hosted = False
             self.app.ambience.start()
         if self.active:
             self._close_ui()
         self.active = True
+        for panel in (self.app.help_panel, self.app.settings_panel, self.app.lesson_panel):
+            panel.enabled = False  # else the stash would bring it back over the next game
         self._suspend_game()
         self._build_ui()
         self._select(self.selected, quiet=True)
@@ -449,6 +436,9 @@ class HomeScreen:
                                scale=(real + 0.1, 1.05))  # fmt: skip
         self.stage_ui = stage_ui = Entity(parent=root, scale=real / a if real < a else 1.0)
         root = stage_ui
+        # Dims the menu and swallows its clicks while Help or Settings is open over it.
+        self.shade = Entity(parent=self.root, model='quad', color=color.rgba32(20, 6, 16, 225),
+                            scale=(4, 4), z=-4, collider='box', enabled=False)  # fmt: skip
 
         # Header
         hx = -W + 0.05
@@ -716,12 +706,19 @@ class HomeScreen:
         if key == 'quit':
             application.quit()
             return
-        self.resume_game()
+        # Opens over the home screen: no mode starts and the menu stays in charge of input.
+        app.sound.play('ui_click')
         {'help': app._toggle_help, 'settings': app._toggle_settings}[key]()
+        self.shade.enabled = True
 
     # ------------------------------------------------------ per-frame / input
     def input(self, key: str) -> None:
         if self.root is None:
+            return
+        if self.app._modal_open():  # Help / Settings is up: the menu underneath is inert
+            if key == 'escape' or (key == 'h' and self.app.help_panel.enabled):
+                self.app._close_modal()
+                self.shade.enabled = self.app._modal_open()
             return
         if key in ('down arrow', 'tab', 's'):
             self._select(self.selected + 1)
@@ -747,6 +744,9 @@ class HomeScreen:
             self._close_ui()
             self._build_ui()
             self._select(keep, quiet=True)
+        self.shade.enabled = self.app._modal_open()  # their Close buttons bypass input()
+        if self.app.settings_panel.enabled:
+            self.app._sync_display_button()  # F11 works here too
         if self.preview is not None:
             self.preview.update(time.dt)
         if self.flash.text and monotonic() > self._flash_until:

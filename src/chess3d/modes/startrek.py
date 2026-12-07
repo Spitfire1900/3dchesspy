@@ -9,9 +9,9 @@ Entry-point contract (for the home screen and the CLI)
   used to ``run()`` when this mode is the program's main loop).  Pass ``None`` to
   have the mode create the Ursina application itself (``python -m chess3d --mode
   startrek``).  When an Ursina app already exists it is reused untouched.
-* ``on_exit``: optional zero-argument callable.  When given, the bottom-right
-  button reads *Menu* and Esc / the button call ``mode.stop()`` then ``on_exit()``
-  (the home screen shows itself again).  When omitted they quit the application.
+* ``on_exit``: optional zero-argument callable.  When given, Esc and the
+  *Menu* button call ``mode.stop()`` then ``on_exit()`` (the home screen shows
+  itself again).  When omitted they quit the application.
 * Returns a started :class:`StarTrekMode`.  The mode drives itself through a
   private entity (per-frame ``update`` and ``input`` are delivered by Ursina), so
   the host needs no wiring and does not have to forward events.
@@ -31,7 +31,6 @@ from __future__ import annotations
 import os
 import sys
 import threading
-from functools import partial
 from math import atan, cos, degrees, radians, sin, tan
 from pathlib import Path
 from time import monotonic
@@ -39,7 +38,6 @@ from time import monotonic
 from ursina import (
     Entity,
     Text,
-    Ursina,
     Vec2,
     Vec3,
     application,
@@ -55,9 +53,8 @@ from ursina.prefabs.sky import Sky
 from ursina.shaders.unlit_shader import unlit_shader
 
 from chess3d import app as base
+from chess3d import display
 from chess3d.app import (
-    BRASS_TEXT,
-    BUTTON_FILL,
     CHECK_SQUARE,
     FLOOR_Y,
     FRAME_EDGE_RGB,
@@ -69,13 +66,11 @@ from chess3d.app import (
     SELECT_CORE,
     SELECT_HALO,
     TEXT_DIM,
-    TEXT_MAIN,
     Chess3D,
     _asset,
     _glow,
 )
 from chess3d.engine import Color, GameState, Move
-from chess3d.guide import wrap
 from chess3d.shaders import set_camera_position, studio_shader
 from chess3d.startrek.ai import choose_move as cpu_choose_move
 from chess3d.startrek.ai import snapshot as cpu_snapshot
@@ -86,12 +81,11 @@ from chess3d.startrek.engine import (
     BoardMove,
     TriDGame,
 )
-from chess3d.startrek.guide import HELP_BODY, HELP_TITLE, PIECE_ROLE
+from chess3d.startrek.guide import HELP_SECTIONS, PIECE_GUIDE, PIECE_ORDER
 from chess3d.startrek.tutorial import FINISHED, LESSONS
 
 GAP = 3.0  # vertical spacing between layers
 PIECE_SCALE = 0.85
-TITLE = 'STAR FLEET  //  TRI-DIMENSIONAL CHESS'
 WINDOW_TITLE = 'PROMENADE // STAR TREK TRI-DIMENSIONAL CHESS'
 
 # Camera: a diagonal view of the five-layer tower, white's end toward the viewer.
@@ -155,6 +149,17 @@ class StarTrekChess(Chess3D):
     # the 3Dc light beams assume its level spacing, so that option is not offered here
     SETTINGS_ROWS = tuple(row for row in Chess3D.SETTINGS_ROWS if row[0] != 'guides')
 
+    TITLE_TEXT = 'PROMENADE  //  DEEP SPACE 9  \u00b7  TRI-DIMENSIONAL CHESS'
+    HELP_TITLE = 'Star Trek Tri-D Chess - Help'
+    CARD_INTRO = (
+        'New to Tri-D? Click a piece,',
+        'then a glowing square. Slide',
+        'attack boards via the diamonds.',
+    )
+    PROMOTION_CHOICES = PROMOTABLE
+    HELP_SECTIONS = HELP_SECTIONS
+    PIECE_GUIDE = PIECE_GUIDE
+    PIECE_ORDER = PIECE_ORDER
     TUTORIAL_LESSONS = LESSONS
     TUTORIAL_FINISHED = FINISHED
 
@@ -235,7 +240,6 @@ class StarTrekChess(Chess3D):
         self.board_cells: dict[str, list[Entity]] = {}
         for name in (*MAIN_BOARDS, *ATTACK_BOARDS):
             self._build_board(name)
-        self._build_posts()
         self._build_handles()
         self._place_boards(animate=False)
 
@@ -374,25 +378,6 @@ class StarTrekChess(Chess3D):
         part.parent = parent
         return part
 
-    def _build_posts(self) -> None:
-        """Four brass pins running the height of the tower, like the prop's uprights."""
-        top = 4 * GAP + 1.2
-        for sx in (-1, 1):
-            for z in (5.7,):
-                x = sx * 3.15
-                height = top + 1.0
-                cy = (top - 1.0) / 2
-                self._brass(model='cube', scale=(0.22, height, 0.22), position=(x, cy, z))
-                Entity(
-                    parent=self.boards,
-                    model='cube',
-                    color=color.rgba32(*FRAME_EDGE_RGB[2], 235),
-                    scale=(0.045, height, 0.045),
-                    position=(x, cy, z - 0.13),
-                    shader=unlit_shader,
-                )
-                self._brass(model='sphere', scale=0.36, position=(x, top, z))
-
     def _build_handles(self) -> None:
         """Diamond handles beside each attack board: click to slide it along its pins."""
         self.handles: dict[tuple[str, int], Entity] = {}
@@ -504,129 +489,6 @@ class StarTrekChess(Chess3D):
 
     # -------------------------------------------------------------------- HUD
 
-    def _build_ui(self) -> None:
-        left, right = window.top_left, window.top_right
-        self._build_logo(left)
-        Text(
-            parent=camera.ui,
-            text=TITLE,
-            origin=(0, 0.5),
-            position=Vec2(0, 0.49),
-            scale=1.25,
-            color=BRASS_TEXT,
-        )
-        self._glyph_rule(camera.ui, 0, 0.445, 0.5)
-        self.status_text = Text(
-            parent=camera.ui,
-            text='',
-            origin=(-0.5, 0.5),
-            position=Vec2(left.x + 0.135, 0.447),
-            scale=1.0,
-            color=TEXT_MAIN,
-        )
-        self.turn_dot = Entity(
-            parent=camera.ui,
-            model='circle',
-            position=Vec2(left.x + 0.118, 0.4365),
-            scale=0.016,
-            color=color.rgb32(244, 236, 214),
-        )
-        self._build_minimaps()
-        self._build_piece_card()
-        self._build_legend(right)
-        self._build_bottom_bars(left, right)
-
-        self.promo_panel = self._panel(Vec2(0, 0), (0.85, 0.24), alpha=240)
-        Text(
-            parent=self.promo_panel,
-            text='Promote the pawn to:',
-            origin=(0, 0),
-            position=(0, 0.075),
-            scale=1.1,
-            color=TEXT_MAIN,
-        )
-        for index, piece_type in enumerate(PROMOTABLE):
-            button = base.Button(
-                parent=self.promo_panel,
-                text=piece_type.value.capitalize(),
-                scale=(0.18, 0.07),
-                position=(-0.30 + index * 0.20, -0.02),
-                color=BUTTON_FILL,
-            )
-            button.text_entity.color = TEXT_MAIN
-            button.on_click = partial(self._choose_promotion, piece_type)
-        self.promo_panel.enabled = False
-
-        self.lesson_panel = Entity(parent=camera.ui, enabled=False)
-        self._build_help()
-        self._build_settings()
-        self._build_tutorial()
-        self._anchor_ui()
-
-    def _toggle_lesson(self) -> None:
-        self.lesson_panel.enabled = False
-
-    def _build_help(self) -> None:
-        w, h = self.HELP_W, self.HELP_H
-        self.help_panel = self._panel(Vec2(0, 0), (w, h), alpha=252, modal=True)
-        Text(
-            parent=self.help_panel,
-            text=HELP_TITLE,
-            origin=(-0.5, 0.5),
-            position=(-w / 2 + 0.04, h / 2 - 0.035),
-            scale=1.5,
-            color=TEXT_MAIN,
-        )
-        Text(
-            parent=self.help_panel,
-            text=wrap(HELP_BODY, 100),
-            origin=(-0.5, 0.5),
-            position=(-w / 2 + 0.04, h / 2 - 0.10),
-            scale=0.78,
-            color=TEXT_MAIN,
-        )
-        close = self._nav_button(
-            self.help_panel, 'Close', (0, -h / 2 + 0.05), (0.2, 0.05), self._toggle_help
-        )
-        close.color = color.rgba32(176, 122, 40, 255)
-        self.help_panel.enabled = False
-
-    def _bar_divider(self, parent, x) -> None:
-        for sy in (-1, 1):
-            Entity(
-                parent=parent,
-                model='quad',
-                color=base.PANEL_EDGE,
-                scale=(0.002, 0.011),
-                position=(x, sy * 0.0115),
-            )
-        self._glyph(parent, x, 0, 0.011)
-
-    def _build_bottom_bars(self, left, right) -> None:
-        divider = self._bar_divider
-        left_bar = self._bottom_bar(left, 0.9)
-        self._bar_button(left_bar, 'New Game', 'refresh', -0.355, 0.19, self._on_new_game)
-        divider(left_bar, -0.26)
-        self._bar_button(left_bar, 'Undo', 'undo', -0.19, 0.14, self._on_undo)
-        divider(left_bar, -0.12)
-        self.cpu_level_button = self._bar_button(
-            left_bar, 'CPU Off', 'cpu', -0.025, 0.19, self._cycle_cpu_level
-        )
-        divider(left_bar, 0.07)
-        self.cpu_side_button = self._bar_button(
-            left_bar, 'As Black', 'side', 0.165, 0.19, self._cycle_cpu_side
-        )
-        divider(left_bar, 0.26)
-        self._bar_button(left_bar, 'Settings', 'gear', 0.355, 0.19, self._toggle_settings)
-
-        right_bar = self._bottom_bar(right, 0.5)
-        self._bar_button(right_bar, 'Tutorial', 'lesson', -0.15, 0.18, self._tut_start)
-        divider(right_bar, -0.055)
-        self._bar_button(right_bar, 'Help', 'help', 0.02, 0.13, self._toggle_help)
-        divider(right_bar, 0.09)
-        label, icon = ('Menu', 'home') if self.on_exit else ('Quit', 'quit')
-        self._bar_button(right_bar, label, icon, 0.17, 0.14, self._leave)
-
     def _leave(self) -> None:
         if self.on_exit:
             self.on_exit()
@@ -643,11 +505,11 @@ class StarTrekChess(Chess3D):
         self.minimap_cells: dict[str, list[Entity]] = {}
         self.minimap_dots: dict[str, list[Entity]] = {}
         self.minimap_sel = Entity(parent=camera.ui, enabled=False)
-        panel_w, panel_h, pitch = 0.29, 0.165, 0.185
+        panel_w, panel_h, pitch = 0.29, 0.16, 0.18
         x_center = window.top_left.x + 0.03 + panel_w / 2
         order = ('L3', 'L2', 'L1', 'ATTACK')
         for i, name in enumerate(order):
-            y_center = 0.285 - i * pitch
+            y_center = 0.27 - i * pitch
             border = (
                 color.rgb32(*FRAME_EDGE_RGB[int(name[1]) - 1])
                 if name in MAIN_BOARDS
@@ -740,50 +602,6 @@ class StarTrekChess(Chess3D):
                     dot.texture = _asset('previews', f'{piece.type.value}_{side}.png')
                     dot.color = color.white
 
-    def _update_piece_card(self) -> None:
-        piece = self.selected or self.inspected
-        if piece is None:
-            self.card_title.text = 'Click a piece'
-            self.card_side.text = ''
-            self.card_hint.text = ''
-            self.card_preview.enabled = False
-            self.card_preview_frame.enabled = False
-            self.card_role.text = '\n'.join(
-                (
-                    'New to Tri-D? Click a piece,',
-                    'then a glowing square. Slide',
-                    'attack boards via the diamonds.',
-                )
-            )
-            for line in self.card_moves:
-                line.text = ''
-            self.card_reach.text = ''
-            self.card_more.text = 'Open help'
-            return
-        white = piece.color is Color.WHITE
-        side = 'white' if white else 'black'
-        role, *glance = PIECE_ROLE[piece.type]
-        self.card_title.text = base.PIECE_NAMES[piece.type]
-        self.card_title.color = color.rgb32(244, 216, 162) if white else color.rgb32(176, 132, 168)
-        self.card_side.text = (
-            ('White' if white else 'Black')
-            + ' piece'
-            + (' (not your turn)' if piece is self.inspected else '')
-        )
-        self.card_hint.text = ''
-        self.card_preview.texture = _asset('previews', f'{piece.type.value}_{side}.png')
-        self.card_preview.enabled = True
-        self.card_preview_frame.enabled = True
-        self.card_role.text = role
-        for i, line in enumerate(self.card_moves):
-            line.text = glance[i] if i < len(glance) else ''
-        board = self.game.board_of(piece.pos)
-        self.card_reach.text = f'On board: {board}'
-        self.card_more.text = 'Open help'
-
-    def _on_card_more(self) -> None:
-        self.help_panel.enabled = True
-
     # -------------------------------------------------------------- play flow
 
     def _handle_click(self, hovered, through: bool = False) -> None:
@@ -859,12 +677,6 @@ class StarTrekChess(Chess3D):
         self._sync()
         self.sound.play('new_game')
 
-    def input(self, key: str) -> None:
-        if key == 'escape' and not self._modal_open() and self.tutorial is None:
-            self._leave()
-            return
-        super().input(key)
-
     def _smoke_select(self) -> None:
         mover = max(self.game.pieces, key=lambda p: len(self.game.legal_moves(p)))
         self._select(mover)
@@ -885,21 +697,7 @@ class StarTrekMode:
         if self.chess is not None:
             return self
         if application.base is None:
-            self.app = Ursina(
-                title=WINDOW_TITLE,
-                borderless=False,
-                fullscreen=False,
-                development_mode=False,
-                vsync=True,
-            )
-            try:
-                from panda3d.core import WindowProperties
-
-                props = WindowProperties()
-                props.set_min_size(960, 600)
-                application.base.win.request_properties(props)
-            except Exception:  # noqa: BLE001 - cosmetic only
-                pass
+            self.app = display.open_window(WINDOW_TITLE)
         application.asset_folder = Path(
             getattr(sys, '_MEIPASS', Path(__file__).resolve().parents[3])
         )

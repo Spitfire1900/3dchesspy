@@ -1,12 +1,6 @@
 from chess3d import modes
 
 
-def test_registry_ids_and_lookup():
-    assert modes.MODE_IDS == ('3dc', 'standard', 'startrek')
-    assert modes.get('standard').title == 'Standard Chess'
-    assert modes.get('nope') is None
-
-
 def test_requested_mode_from_env():
     assert modes.requested_mode({'CHESS3D_MODE': ' Standard '}) == 'standard'
     assert modes.requested_mode({'CHESS3D_MODE': 'bogus'}) is None

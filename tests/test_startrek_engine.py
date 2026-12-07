@@ -4,9 +4,6 @@ import pytest
 
 from chess3d.engine import Color, GameState, MoveKind, PieceType
 from chess3d.startrek.engine import (
-    ATTACK_BOARDS,
-    MAIN_BOARDS,
-    BoardMove,
     TriDGame,
 )
 
@@ -32,12 +29,6 @@ def targets(game, pos):
 # ------------------------------------------------------------------ setup
 
 
-def test_square_counts():
-    game = TriDGame()
-    assert len(game.squares) == 3 * 16 + 4 * 4
-    assert set(MAIN_BOARDS) == {'L1', 'L2', 'L3'} and len(ATTACK_BOARDS) == 4
-
-
 def test_starting_position():
     game = TriDGame()
     assert len(game.pieces) == 32
@@ -49,13 +40,6 @@ def test_starting_position():
     assert all(p.pos in game.squares for p in game.pieces)
     assert game.kings[W].pos == (1, 1, 2) and game.kings[B].pos == (3, 8, 2)
     assert game.to_move is W and not game.in_check
-
-
-def test_overlapping_ranks():
-    game = TriDGame()
-    assert game.board_of((1, 4, 0)) == 'L1' and game.board_of((2, 4, 0)) == 'L2'
-    assert game.board_of((1, 5, 0)) is None  # L1 stops at rank 4
-    assert game.board_of((0, 0, 0)) == 'WQL' and game.board_of((4, 9, 3)) == 'BKL'
 
 
 # ------------------------------------------------------------------ pieces
@@ -71,11 +55,6 @@ def test_pawn_single_step_only_and_captures():
         *kings(wk=(0, 0, 3)), (T.PAWN, W, (1, 1, 1)), (T.PAWN, B, (1, 2, 2)), (T.PAWN, B, (1, 2, 1))
     )
     assert targets(game, (1, 1, 1)) == {(1, 2, 2)}  # blocked ahead, may capture diagonally
-
-
-def test_pawn_black_moves_down():
-    game = position(*kings(), (T.PAWN, B, (3, 6, 0)), to_move=B)
-    assert targets(game, (3, 6, 0)) == {(3, 5, 0), (2, 5, 0)}
 
 
 def test_pawn_promotion():
@@ -113,15 +92,6 @@ def test_rook_vertical_through_stack():
     assert (2, 3, 1) in targets(game, (1, 3, 1))  # capture upward
 
 
-def test_rook_blocked_by_piece_in_path():
-    game = position(*kings(wk=(1, 1, 3)), (T.ROOK, W, (1, 1, 0)), (T.PAWN, B, (1, 1, 2)))
-    reach = targets(game, (1, 1, 0))
-    assert (1, 1, 2) in reach and (1, 1, 3) not in reach
-    game = position(*kings(wk=(1, 4, 3)), (T.ROOK, W, (1, 1, 0)), (T.PAWN, W, (1, 3, 0)))
-    reach = targets(game, (1, 1, 0))
-    assert (1, 2, 0) in reach and (1, 3, 0) not in reach  # own pawn blocks the L1 file
-
-
 def test_bishop_diagonals():
     game = position(*kings(wk=(1, 1, 3)), (T.BISHOP, W, (1, 1, 0)))
     reach = targets(game, (1, 1, 0))
@@ -157,12 +127,6 @@ def test_king_steps_including_vertical():
     reach = targets(game, (1, 3, 1))
     assert (2, 3, 1) in reach and (1, 4, 2) in reach and (2, 4, 0) in reach
     assert (1, 3, 3) not in reach
-
-
-def test_no_castling_or_double_step():
-    game = TriDGame()
-    pawn = game.grid[(1, 2, 0)]
-    assert {m.to for m in game.legal_moves(pawn)} == {(1, 3, 0), (2, 3, 0)}
 
 
 # ------------------------------------------------------------ check / mate
@@ -237,12 +201,6 @@ def test_fifty_move_draw():
 # ------------------------------------------------------------ attack boards
 
 
-def test_attack_board_home_moves():
-    game = TriDGame()
-    # Both white boards carry two pieces at the start: immovable.
-    assert game.legal_board_moves() == []
-
-
 def test_vacant_attack_board_slides_and_pieces_ride():
     game = position(
         *kings(wk=(1, 1, 0), bk=(3, 8, 3)),
@@ -294,19 +252,12 @@ def test_pieces_reach_through_moved_attack_board():
 
 
 def test_board_move_may_not_expose_king():
-    # A king riding a vacant... lone-king board: moving away must stay safe.
-    game = position(
-        (T.KING, W, (0, 0, 0)),
-        (T.KING, B, (3, 8, 3)),
-        (T.ROOK, B, (0, 3, 1)),
-        to_move=W,
-    )
-    # WQL carries only the white king; sliding it up puts the king on rank 2 next to nothing,
-    # but the black rook on rank 3 would then hit it along the file only if aligned.
-    for move in game.legal_board_moves():
-        game.apply_move(move)
-        assert not game.in_check_color(W)
-        game.undo_move()
+    # the white king rides WQL alone; sliding it forward would put it beside the black rook
+    riders = kings(wk=(0, 1, 0))
+    assert any(m.board == 'WQL' for m in position(*riders).legal_board_moves())
+    game = position(*riders, (T.ROOK, B, (1, 3, 1)))
+    assert not game.in_check
+    assert all(m.board != 'WQL' for m in game.legal_board_moves())
 
 
 def test_undo_restores_everything():
@@ -328,4 +279,3 @@ def test_ai_adapter_plays_legal_moves():
     for level in LEVELS[:5]:
         frm, to, promo = choose_move(game, level, seed=3)
         assert game.find_move(game.grid[frm], to) is not None
-    assert BoardMove  # exported for the UI

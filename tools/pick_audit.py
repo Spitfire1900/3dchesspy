@@ -9,6 +9,7 @@ against the real colliders, so occlusion by pieces in front is measured, not gue
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -97,6 +98,7 @@ def main() -> None:
     focus = sys.argv[1] if len(sys.argv) > 1 else 'h'
     import __main__
 
+    os.environ['CHESS3D_WINDOWED'] = '1'
     game = Chess3D(__main__)
     game._sync()
     invoke(lambda: audit(game, focus), delay=1.0)

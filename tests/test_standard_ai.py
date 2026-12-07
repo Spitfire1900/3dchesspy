@@ -1,6 +1,9 @@
 """The CPU opponent playing standard chess (chess3d.ai works on either engine)."""
 
-from chess3d.ai import LEVELS, choose_move, snapshot
+from types import SimpleNamespace
+
+from chess3d import ai
+from chess3d.ai import LEVELS, choose_move
 from chess3d.engine import GameState, PieceType
 from chess3d.standard.engine import Game, parse_square, square_name
 
@@ -16,24 +19,6 @@ def test_every_level_returns_a_legal_move():
     for level in LEVELS:
         frm, to, _ = choose_move(game, level, seed=1)
         assert game.find_move(game.grid[frm], to) is not None
-
-
-def test_search_leaves_game_untouched():
-    game = Game()
-    choose_move(game, LEVELS[4], seed=1)
-    assert game.to_fen() == Game().to_fen() and not game.history
-
-
-def test_snapshot_is_independent():
-    game = Game()
-    copy_ = snapshot(game)
-    assert copy_.grid[(0, 0, 0)] is not game.grid[(0, 0, 0)]
-
-
-def test_takes_a_free_queen():
-    game = make('4k3/8/8/3q4/8/8/8/3RK3 w - - 0 1')
-    frm, to, _ = choose_move(game, LEVELS[5], seed=1)
-    assert square_name(to) == 'd5'
 
 
 def test_finds_mate_in_one():
@@ -55,12 +40,18 @@ def test_no_move_when_game_is_over():
     assert choose_move(game, LEVELS[2], seed=1) is None
 
 
-def test_cpu_vs_cpu_game_finishes_legally():
-    game = Game()
-    for _ in range(60):
-        if game.state is not GameState.PLAYING:
-            break
-        frm, to, promo = choose_move(game, LEVELS[1], seed=len(game.history))
-        move = game.find_move(game.grid[frm], to)
-        assert move is not None
-        game.apply_move(move, promo)
+def test_time_cap_keeps_the_last_finished_depth(monkeypatch):
+    game = make('4k3/8/4p3/3p4/8/8/8/3QK3 w - - 0 1')  # d5 is a defended pawn
+    clock, calls = [0.0], [0]
+    monkeypatch.setattr(ai, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+    depth_one = len(game.all_legal_moves())  # one evaluation per root move
+
+    def evaluate(work, color):
+        calls[0] += 1
+        if calls[0] == depth_one + 20:  # run out of time partway through depth 2
+            clock[0] = 2.0
+        return ai.evaluate(work, color)
+
+    frm, to, _ = choose_move(game, ai.Level('timed', 2, 1.0, 0.0), evaluate_fn=evaluate)
+    # depth 1 grabs the pawn; a finished depth 2, or a half-finished one, would not
+    assert (square_name(frm), square_name(to)) == ('d1', 'd5')

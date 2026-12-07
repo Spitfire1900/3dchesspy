@@ -23,7 +23,8 @@ class FakeClip:
     def resume(self) -> None:
         self.playing = True
 
-    def stop(self) -> None:
+    def stop(self, destroy: bool = True) -> None:
+        assert not destroy, 'a cached clip must survive to be played again'
         self.playing = False
         self.time = 0.0
 

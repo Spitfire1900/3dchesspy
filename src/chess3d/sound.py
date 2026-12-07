@@ -199,7 +199,7 @@ class Ambience:
         nxt = self._clip(self.upcoming)
         self._next_elapsed += dt
         if remaining <= 0.05:  # old track is done: hand over
-            clip.stop()
+            clip.stop(destroy=False)  # Ursina destroys by default; this clip plays again
             clip.volume = self.volume
             nxt.volume = self.volume
             self.current, self.upcoming = self.upcoming, None

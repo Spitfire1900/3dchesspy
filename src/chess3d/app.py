@@ -28,7 +28,6 @@ from ursina import (
     Entity,
     Text,
     Texture,
-    Ursina,
     Vec2,
     Vec3,
     application,
@@ -44,7 +43,7 @@ from ursina import (
 from ursina.prefabs.sky import Sky
 from ursina.shaders.unlit_shader import unlit_shader
 
-from chess3d import home_padd
+from chess3d import display, home_padd
 from chess3d.ai import LEVELS as CPU_LEVELS
 from chess3d.ai import Level
 from chess3d.ai import choose_move as cpu_choose_move
@@ -72,10 +71,10 @@ from chess3d.tutorial import LESSONS as TUTORIAL_LESSONS
 # The reference look: a symmetric corner view through a moderate lens, so
 # the three boards keep near-identical perspective.  The camera never moves.
 CPU_MIN_DELAY = 0.5  # seconds before the computer plays its move
-CAM_CENTER = Vec3(0.83, 2.89, 8.16)
+CAM_CENTER = Vec3(0.9, 2.89, 7.55)  # near mid-stack, nudged clear of the right HUD
 CAM_YAW = 220.5
 CAM_PITCH = 24.0
-CAM_DIST = 57.5
+CAM_DIST = 58.0
 MIN_DIST = 30.0
 MAX_DIST = 85.0
 PITCH_MIN = 15.0
@@ -104,8 +103,7 @@ PIECE_HEIGHT = {
     PieceType.GALLEY: 1.10,
 }
 LEVEL_GAP = 4.0  # vertical spacing between board planes
-BOARD_DX = 0.68  # each level steps sideways...
-BOARD_DZ = 7.32  # ...and back, so the cascade steps diagonally across the screen
+BOARD_DZ = 7.32  # each level steps straight back; the camera yaw makes it cascade on screen
 BOARD_NAMES = ('Z - Bottom Board', 'Y - Middle Board', 'X - Top Board')
 
 # ------------------------------------------------------------ scene palette
@@ -408,6 +406,18 @@ def _clamp(value: float, lo: float, hi: float) -> float:
 
 TUTORIAL_WRAP = 33  # characters per line in the coach panel
 
+# Player settings, shared by the home screen and every mode: each front-end has its own
+# panel, sound bank and playlist, all brought up to these by _apply_settings().
+SETTINGS = {
+    'sound': True,
+    'music': True,
+    'animations': True,
+    'guides': True,
+    'glow': True,
+    'volume': 0.75,
+    'music_volume': 0.3,
+}
+
 
 class Chess3D:
     """The game: three stacked boards, click-to-move, one fixed camera."""
@@ -423,6 +433,7 @@ class Chess3D:
     )
     LEVELS = (0, 1, 2)  # board levels that exist
     FRAME_COLOR = None  # index into FRAME_RGB for every board (None: one colour per level)
+    FLOOR_POS = (0.0, FLOOR_Y, BOARD_DZ)  # centre of the deck's brass rings: mid board stack
     PROMOTION_CHOICES = PROMOTABLE
     HELP_SECTIONS = HELP_SECTIONS
     PIECE_GUIDE = PIECE_GUIDE
@@ -437,6 +448,7 @@ class Chess3D:
         (MOVE_MARKER, 'Valid move'),
         (LEVEL_MARKER, 'Other board'),
         (CAPTURE_MARKER, 'Capture'),
+        (CHECK_SQUARE, 'King in check'),
     )
     SETTINGS_ROWS = (
         ('sound', 'Sound effects'),
@@ -446,6 +458,7 @@ class Chess3D:
         ('animations', 'Animate moves'),
         ('guides', 'Cross-board light beams'),
         ('glow', 'Pulsing highlights'),
+        ('display', 'Display'),
     )
 
     def _new_game(self):
@@ -460,22 +473,8 @@ class Chess3D:
         host_module.update = self.update
         host_module.input = self.input
 
-        self.app = app or Ursina(
-            title=self.TITLE,
-            borderless=False,
-            fullscreen=False,
-            development_mode=False,
-            vsync=True,
-        )
+        self.app = app or display.open_window(self.TITLE)
         window.color = color.rgb32(24, 10, 22)
-        try:  # the HUD is laid out for roughly 16:10 and up; don't let it collapse
-            from panda3d.core import WindowProperties
-
-            props = WindowProperties()
-            props.set_min_size(960, 600)
-            application.base.win.request_properties(props)
-        except Exception:  # noqa: BLE001 - cosmetic only
-            pass
         # Textures resolve under application.asset_folder; point it at the
         # project root (or the PyInstaller bundle) instead of src/chess3d.
         application.asset_folder = Path(
@@ -512,6 +511,7 @@ class Chess3D:
         self._build_ui()
         self._rebuild_piece_entities()
         self._apply_camera()
+        self._sync()  # fill the status line and piece card, however we were launched
         self.ambience.start()
 
         if os.environ.get('CHESS3D_PROBE'):  # dev aid: print window pixels of squares
@@ -526,13 +526,13 @@ class Chess3D:
     def _world(self, pos: tuple[int, int, int]) -> Vec3:
         """Board coordinates (level, rank, file) to world position.
 
-        The levels cascade diagonally: each board is shifted toward the
-        far corner and raised, slightly overlapping the one
-        below, like the reference layout.
+        The boards form one straight column: each level is raised and stepped
+        back along the ranks by the same amount.  Seen from the yawed
+        reference camera, the column cascades diagonally across the screen.
         """
         level, rank, file = pos
         return Vec3(
-            file - 3.5 + level * BOARD_DX,
+            file - 3.5,
             level * LEVEL_GAP,
             rank - 3.5 + level * BOARD_DZ,
         )
@@ -555,7 +555,7 @@ class Chess3D:
             model='plane',
             texture=_asset('floor.png'),
             scale=(60, 1, 60),
-            position=(0, FLOOR_Y, 7.0),
+            position=self.FLOOR_POS,
             shader=unlit_shader,
         )
 
@@ -650,7 +650,7 @@ class Chess3D:
         self.guide_columns: list[Entity] = []
 
     def _brass(self, **kwargs) -> Entity:
-        """A hammered-brass part (rails, columns, finials) lit by the studio shader."""
+        """A hammered-brass part (rails, finials) lit by the studio shader."""
         part = Entity(parent=self.boards, color=color.rgb32(*BRASS_RGB), **kwargs)
         part.shader = studio_shader
         part.texture = _white_texture()
@@ -663,9 +663,9 @@ class Chess3D:
 
     def _build_board_frame(self, level: int) -> None:
         """Carved stone slab with a brass rail, a glowing inlay line in the board
-        colour, finials, brass columns and the light pool on the deck."""
+        colour, finials and the light pool on the deck."""
         base_y = level * LEVEL_GAP
-        cx, cz = level * BOARD_DX, level * BOARD_DZ
+        cx, cz = 0.0, level * BOARD_DZ
         ci = level if self.FRAME_COLOR is None else self.FRAME_COLOR
         rgb, edge_rgb = FRAME_RGB[ci], FRAME_EDGE_RGB[ci]
         half = SLAB / 2
@@ -694,7 +694,7 @@ class Chess3D:
                 texture=_asset('glow.png'),
                 color=color.rgba32(*rgb, 90),
                 scale=(15, 1, 15),
-                position=(cx, FLOOR_Y + 0.02, cz),
+                position=(cx, self.FLOOR_POS[1] + 0.02, cz),
             ),
             order=2,
             depth_test=True,
@@ -749,22 +749,6 @@ class Chess3D:
                     model='sphere',
                     scale=0.34,
                     position=(cx + sx * (half + 0.02), base_y - 0.02, cz + sz * (half + 0.02)),
-                )
-        # Brass columns joining this board to the one below it.
-        if level:
-            for sx in (-1, 1):
-                px = cx + sx * half
-                pz = cz - half
-                height = LEVEL_GAP - 0.2
-                pillar_y = base_y - LEVEL_GAP / 2 - 0.6
-                self._brass(model='cube', scale=(0.26, height, 0.26), position=(px, pillar_y, pz))
-                Entity(  # glowing inlay running up the column
-                    parent=self.boards,
-                    model='cube',
-                    color=color.rgba32(*edge_rgb, 235),
-                    scale=(0.05, height, 0.05),
-                    position=(px, pillar_y, pz - 0.14),
-                    shader=unlit_shader,
                 )
 
     def _make_piece_entity(self, piece: Piece) -> Entity:
@@ -1167,7 +1151,7 @@ class Chess3D:
         x_center = right.x - 0.03 - 0.15
         legend = self._panel(Vec2(x_center, -0.135), (0.30, 0.24))
         for i, (swatch, label) in enumerate(self.LEGEND_ENTRIES):
-            y = 0.065 - i * 0.043
+            y = (len(self.LEGEND_ENTRIES) - 1) * 0.02 - i * 0.04
             Entity(
                 parent=legend,
                 model='quad',
@@ -1180,7 +1164,7 @@ class Chess3D:
             Text(
                 parent=legend,
                 text=label,
-                origin=(-0.5, 0.5),
+                origin=(-0.5, 0),
                 scale=0.8,
                 position=(-0.10, y),
                 color=TEXT_MAIN,
@@ -1280,17 +1264,12 @@ class Chess3D:
         self._bar_button(right_bar, 'Quit', 'quit', 0.245, 0.14, application.quit)
 
     def _build_settings(self) -> None:
-        self.settings = {
-            'sound': True,
-            'music': True,
-            'animations': True,
-            'guides': True,
-            'glow': True,
-        }
-        self.settings_panel = self._panel(Vec2(0, 0.02), (0.56, 0.54), alpha=244)
+        self.settings = SETTINGS
+        self.settings_panel = self._panel(Vec2(0, 0.02), (0.56, 0.60), alpha=244)
+        self.settings_panel.z = -5  # above the HUD, and the home screen's click shade
         self.settings_buttons = {}
         for i, (key, label) in enumerate(self.SETTINGS_ROWS):
-            y = 0.21 - i * 0.06
+            y = 0.24 - i * 0.06
             Text(
                 parent=self.settings_panel,
                 text=label,
@@ -1302,32 +1281,64 @@ class Chess3D:
             button = Button(
                 parent=self.settings_panel,
                 text='On',
-                scale=(0.12, 0.045),
+                scale=(0.16 if key == 'display' else 0.12, 0.045),  # sized for "Fullscreen"
                 position=(0.17, y),
                 color=BUTTON_ON,
             )
             if key == 'volume':
-                button.text = f'{round(self.sound.volume * 100)}%'
                 button.on_click = self._cycle_volume
             elif key == 'music_volume':
-                button.text = f'{round(self.ambience.volume * 100)}%'
                 button.on_click = self._cycle_ambience_volume
+            elif key == 'display':  # state lives in chess3d.display, not self.settings
+                button.on_click = self._toggle_display
             else:
                 button.on_click = partial(self._toggle_setting, key)
             self.settings_buttons[key] = button
+        self._sync_display_button()
         close = Button(
             parent=self.settings_panel,
             text='Close',
             color=BUTTON_FILL,
             scale=(0.2, 0.045),
-            position=(0, -0.235),
+            position=(0, -0.255),
         )
         close.text_entity.color = TEXT_MAIN
         close.on_click = self._toggle_settings
         self.settings_panel.enabled = False
+        self._apply_settings()
+
+    def _apply_settings(self) -> None:
+        """Bring this front-end's audio and Settings buttons up to the shared settings."""
+        settings = self.settings
+        self.sound.enabled = settings['sound']
+        self.sound.volume = settings['volume']
+        self.ambience.set_volume(settings['music_volume'])
+        if self.ambience.enabled != settings['music']:
+            self.ambience.set_enabled(settings['music'])
+        for key, button in self.settings_buttons.items():
+            if key in ('volume', 'music_volume'):
+                button.text = f'{round(settings[key] * 100)}%'
+            elif key in settings:
+                button.text = 'On' if settings[key] else 'Off'
+                button.color = BUTTON_ON if settings[key] else BUTTON_OFF
 
     def _toggle_settings(self) -> None:
         self.settings_panel.enabled = not self.settings_panel.enabled
+        self._sync_display_button()
+        if self.settings_panel.enabled:
+            self._apply_settings()  # another mode may have changed them
+
+    def _toggle_display(self) -> None:
+        display.toggle()
+        self._sync_display_button()
+        self.sound.play('ui_click')
+
+    def _sync_display_button(self) -> None:
+        """The choice is shared: another mode's panel or F11 may have changed it."""
+        button = self.settings_buttons['display']
+        label = 'Fullscreen' if display.is_fullscreen() else 'Windowed'
+        if button.text != label:  # assigning rebuilds the text, so only on a change
+            button.text = label
 
     # ------------------------------------------------------------ computer
 
@@ -1520,27 +1531,21 @@ class Chess3D:
 
     def _cycle_volume(self) -> None:
         i = min(range(len(VOLUMES)), key=lambda k: abs(VOLUMES[k] - self.sound.volume))
-        self.sound.volume = VOLUMES[(i + 1) % len(VOLUMES)]
-        self.settings_buttons['volume'].text = f'{round(self.sound.volume * 100)}%'
+        self.settings['volume'] = VOLUMES[(i + 1) % len(VOLUMES)]
+        self._apply_settings()
         self.sound.play('ui_click')
 
     def _cycle_ambience_volume(self) -> None:
         vols = AMBIENCE_VOLUMES
         i = min(range(len(vols)), key=lambda k: abs(vols[k] - self.ambience.volume))
-        self.ambience.set_volume(vols[(i + 1) % len(vols)])
-        self.settings_buttons['music_volume'].text = f'{round(self.ambience.volume * 100)}%'
+        self.settings['music_volume'] = vols[(i + 1) % len(vols)]
+        self._apply_settings()
         self.sound.play('ui_click')
 
     def _toggle_setting(self, key: str) -> None:
         self.settings[key] = not self.settings[key]
-        if key == 'sound':
-            self.sound.enabled = self.settings[key]
-        if key == 'music':
-            self.ambience.set_enabled(self.settings[key])
+        self._apply_settings()
         self.sound.play('ui_click')
-        button = self.settings_buttons[key]
-        button.text = 'On' if self.settings[key] else 'Off'
-        button.color = BUTTON_ON if self.settings[key] else BUTTON_OFF
         if key == 'guides' and self.selected is not None:
             piece = self.selected
             self._select(piece)
@@ -1798,6 +1803,18 @@ class Chess3D:
     def _modal_open(self) -> bool:
         return self.help_panel.enabled or self.settings_panel.enabled or self.lesson_panel.enabled
 
+    def _close_modal(self) -> bool:
+        """Close the topmost of the lesson, settings and help overlays, if one is open."""
+        if self.lesson_panel.enabled:
+            self._toggle_lesson()
+        elif self.settings_panel.enabled:
+            self._toggle_settings()
+        elif self.help_panel.enabled:
+            self._toggle_help()
+        else:
+            return False
+        return True
+
     # ------------------------------------------------------------ interaction
 
     def input(self, key: str) -> None:
@@ -1827,13 +1844,9 @@ class Chess3D:
         elif key == 'h':
             self._toggle_help()
         elif key == 'escape':
-            if self.lesson_panel.enabled:
-                self._toggle_lesson()
-            elif self.settings_panel.enabled:
-                self._toggle_settings()
-            elif self.help_panel.enabled:
-                self._toggle_help()
-            elif self.tutorial is not None:
+            if self._close_modal():
+                return
+            if self.tutorial is not None:
                 self._tut_exit()
             else:
                 self._leave()
@@ -2292,6 +2305,8 @@ class Chess3D:
 
     def update(self) -> None:
         self._relayout()
+        if self.settings_panel.enabled:
+            self._sync_display_button()
         self._cpu_poll()
         self.ambience.update(time.dt)
         self._drive_camera()
@@ -2406,9 +2421,7 @@ class Chess3D:
         application.quit()
 
     def run(self) -> None:
-        self._sync()
         if os.environ.get('CHESS3D_SMOKE'):
-            # Select after the initial sync, which clears any selection.
             mover = max(self.game.pieces, key=lambda p: len(self.game.legal_moves(p)))
             self._select(mover)
         self.app.run()

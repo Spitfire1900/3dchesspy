@@ -35,6 +35,7 @@ from collections.abc import Callable
 
 from ursina import Text, Ursina, Vec2, Vec3, camera, scene, window
 
+from chess3d import display
 from chess3d.app import (
     BRASS_TEXT,
     CAPTURE_MARKER,
@@ -65,6 +66,9 @@ class StandardChess3D(Chess3D):
     CARD_INTRO = ('Click any piece to see how', 'it moves, then a glowing', 'square to play.')
     LEVELS = (0,)
     FRAME_COLOR = 2  # latinum-gold inlay
+    # Rings concentric with the single board, and the deck just under its slab: any
+    # lower and perspective makes the board look off-centre in the circle.
+    FLOOR_POS = (0.0, -1.03, 0.0)
     PROMOTION_CHOICES = PROMOTABLE
     HELP_SECTIONS = HELP_SECTIONS
     PIECE_GUIDE = PIECE_GUIDE
@@ -101,13 +105,7 @@ class StandardChess3D(Chess3D):
             name: getattr(self.host_module, name, None) for name in ('update', 'input')
         }
         if app is None:
-            app = Ursina(
-                title=self.TITLE,
-                borderless=False,
-                fullscreen=False,
-                development_mode=False,
-                vsync=True,
-            )
+            app = display.open_window(self.TITLE)
         # Everything created from here on belongs to the mode and is destroyed by stop().
         self._baseline = set(scene.entities)
         self._saved_camera = (

@@ -45,6 +45,19 @@ any mode returns to the home screen. `python -m chess3d --mode 3dc|standard|star
 (or `CHESS3D_MODE`) skips the menu. Modes are listed in `src/chess3d/modes/__init__.py`;
 each exposes `launch_from_home(app)` which returns its teardown callable.
 
+### Fullscreen and windowed mode
+
+The game starts **fullscreen**. **Settings > Display** switches between fullscreen
+and a window (80% of the screen, 960x600 or more where the screen allows) at once, on the home screen and
+in every mode; **F11** does the same. The choice is remembered in
+`3dchesspy/display.json` in your config directory (`~/.config` or
+`$XDG_CONFIG_HOME` on Linux, `~/Library/Application Support` on macOS, `%APPDATA%`
+on Windows). No other setting is saved between runs.
+
+For scripts and testing, `CHESS3D_WINDOWED=1` starts windowed (`0` forces
+fullscreen) whatever was saved, `CHESS3D_SMOKE` runs are windowed unless that says
+otherwise, and `CHESS3D_CONFIG_DIR` moves the config file.
+
 ### Tutorial
 
 Every mode has its own tutorial: press **Tutorial** in the bottom bar, or pick
@@ -89,14 +102,13 @@ poetry run python -m chess3d --mode standard      # or: CHESS3D_MODE=standard
 ![Standard chess](docs/standard_chess.png)
 
 * Rules engine: `src/chess3d/standard/engine.py` (no UI imports, perft-tested:
-  start position depth 1-4 = 20 / 400 / 8,902 / 197,281, Kiwipete depth 1-3 =
-  48 / 2,039 / 97,862). Help text: `src/chess3d/standard/guide.py`.
+  start position depth 3 = 8,902, Kiwipete depth 3 = 97,862, plus three other
+  standard perft positions). Help text: `src/chess3d/standard/guide.py`.
 * Entry point for a home screen: `chess3d.modes.standard.launch_standard(app,
   host_module=None, on_exit=None)` returns a running mode; `mode.stop()` tears it
   down cleanly (see the contract at the top of `src/chess3d/modes/standard.py`).
 * `StandardChess3D` subclasses the 3Dc `Chess3D` front-end and only overrides what
   differs; `Chess3D` exposes the per-mode knobs as class attributes.
-* The slowest tests are marked `slow` (`pytest -m "not slow"` skips them).
 
 ## Sound
 
@@ -217,6 +229,7 @@ CHESS3D_SMOKE=4 CHESS3D_SMOKE_SHOT=/tmp/shot.png ./dist/3dchesspy
 | Inspect any piece (incl. the opponent's) | Click it; **Learn more** on the card opens its lesson |
 | Toggle help | **H** key or **Help** button (**Esc** closes) |
 | Undo last move / restart | Bottom-bar buttons |
+| Fullscreen / windowed | **F11**, or **Settings > Display** |
 | Quit | **Esc** or the **Quit** button |
 
 Hot-seat two-player, like the original: White and Black share the window.
@@ -232,7 +245,7 @@ Undo takes back both your move and the reply.
 ## Development
 
 ```bash
-poetry run pytest          # rules engine tests
+poetry run pytest          # tests (headless)
 poetry run ruff format .   # formatting (single quotes)
 poetry run ruff check .    # linting
 ```

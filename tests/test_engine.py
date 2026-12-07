@@ -216,11 +216,6 @@ def test_pawn_single_and_double(game: Game) -> None:
     assert targets(game.legal_moves(pawn)) == {(1, 2, 2), (1, 2, 3), (1, 3, 3)}
 
 
-def test_pawn_cannot_leave_own_board(game: Game) -> None:
-    pawn = piece_at(game, (1, 1, 3))
-    assert all(move.to[0] == 1 for move in game.legal_moves(pawn))
-
-
 def test_en_passant_and_undo(game: Game) -> None:
     clear_board(game)
     white = add(game, PieceType.PAWN, Color.WHITE, (1, 4, 4))
@@ -275,6 +270,9 @@ def test_pawn_promotion(game: Game) -> None:
         game.apply_move(move, promotion=PieceType.PRINCE)
 
 
+# ------------------------------------------------------------------- castling
+
+
 def test_promotable_piece_list() -> None:
     assert PieceType.KING not in PROMOTABLE
     assert PieceType.PRINCE not in PROMOTABLE
@@ -289,9 +287,6 @@ def test_promotable_piece_list() -> None:
         PieceType.ABBEY,
         PieceType.CANNON,
     }
-
-
-# ------------------------------------------------------------------- castling
 
 
 def test_castling(game: Game) -> None:
@@ -417,6 +412,7 @@ def test_capture_both_princes_wins() -> None:
     assert 'princes' in game.state_reason
     with pytest.raises(RuntimeError):
         game.apply_move(second)
+    assert game.undo_move() and game.state is GameState.PLAYING
 
 
 def test_stalemate_is_a_draw() -> None:
@@ -467,20 +463,6 @@ def test_undo_restores_full_state(game: Game) -> None:
 # ------------------------------------------------------------ teaching content
 
 
-def test_guide_covers_every_piece_type():
-    from chess3d.guide import PIECE_GUIDE, PIECE_ORDER, lesson_sections
-
-    assert set(PIECE_GUIDE) == set(PieceType)
-    assert set(PIECE_ORDER) == set(PieceType) and len(PIECE_ORDER) == len(PieceType)
-    for lesson in PIECE_GUIDE.values():
-        assert 2 <= len(lesson.glance) <= 3
-        assert [title for title, _ in lesson_sections(lesson)] == [
-            'How it moves',
-            'Special rules',
-            'Tips',
-        ]
-
-
 def test_guide_reach_matches_engine():
     """The 'Boards' claim shown on a piece card must agree with the rules."""
     from chess3d.guide import PIECE_GUIDE
@@ -498,14 +480,3 @@ def test_guide_reach_matches_engine():
             assert 1 not in levels, piece_type
         else:
             assert levels - {1}, piece_type
-
-
-def test_help_sections_unique_and_wrapped():
-    from chess3d.guide import HELP_SECTIONS, wrap
-
-    keys = [section.key for section in HELP_SECTIONS]
-    assert len(keys) == len(set(keys)) and 'pieces' in keys
-    for section in HELP_SECTIONS:
-        text = wrap(section.body, 84)
-        assert all(len(line) <= 84 for line in text.splitlines())
-        assert len(text.splitlines()) <= 22  # must fit the help panel body

@@ -8,6 +8,7 @@ Writes ``docs/<prefix>.png`` (reference view, all three boards) and
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -24,6 +25,7 @@ def main() -> None:
     prefix = sys.argv[1] if len(sys.argv) > 1 else 'board'
     import __main__
 
+    os.environ['CHESS3D_WINDOWED'] = '1'  # the shots need a window of a fixed size
     game = Chess3D(__main__)
     window.size = (1600, 1000)
     game._sync()

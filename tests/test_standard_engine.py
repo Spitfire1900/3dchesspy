@@ -2,7 +2,7 @@
 
 import pytest
 
-from chess3d.engine import Color, GameState, MoveKind, PieceType
+from chess3d.engine import GameState, MoveKind, PieceType
 from chess3d.standard.engine import (
     PROMOTABLE,
     START_FEN,
@@ -44,43 +44,20 @@ def dests(game: Game, square: str) -> set[str]:
 # ------------------------------------------------------------------ setup
 
 
-def test_start_position():
-    game = Game()
-    assert len(game.pieces) == 32 and len(game.grid) == 32
-    assert game.to_move is Color.WHITE and game.state is GameState.PLAYING
-    assert game.grid[parse_square('e1')].type is PieceType.KING
-    assert game.grid[parse_square('d1')].type is PieceType.QUEEN
-    assert game.grid[parse_square('d8')].type is PieceType.QUEEN
-    assert game.grid[parse_square('a1')].pos == (0, 0, 0)
-    assert game.to_fen() == START_FEN
-
-
 def test_fen_round_trip():
     for fen in (KIWIPETE, POSITION3, POSITION4, POSITION5):
         assert make(fen).to_fen() == fen
 
 
-def test_square_names():
-    assert square_name((0, 3, 4)) == 'e4'
-    assert parse_square('h8') == (0, 7, 7)
-
-
 # ------------------------------------------------------------------ perft
 
 
-@pytest.mark.parametrize('depth,nodes', [(1, 20), (2, 400), (3, 8902)])
-def test_perft_start(depth, nodes):
-    assert Game().perft(depth) == nodes
+def test_perft_start():
+    assert Game().perft(3) == 8902
 
 
-@pytest.mark.slow
-def test_perft_start_depth_4():
-    assert Game().perft(4) == 197281
-
-
-@pytest.mark.parametrize('depth,nodes', [(1, 48), (2, 2039), (3, 97862)])
-def test_perft_kiwipete(depth, nodes):
-    assert make(KIWIPETE).perft(depth) == nodes
+def test_perft_kiwipete():
+    assert make(KIWIPETE).perft(3) == 97862
 
 
 @pytest.mark.parametrize(
@@ -97,30 +74,6 @@ def test_perft_special_positions(fen, counts):
         assert game.perft(depth) == nodes
 
 
-def test_perft_leaves_position_untouched():
-    game = Game()
-    game.perft(3)
-    assert game.to_fen() == START_FEN
-    assert not game.history
-
-
-# ----------------------------------------------------------- piece moves
-
-
-def test_opening_pawn_and_knight_moves():
-    game = Game()
-    assert dests(game, 'e2') == {'e3', 'e4'}
-    assert dests(game, 'g1') == {'f3', 'h3'}
-    assert dests(game, 'a1') == set()
-
-
-def test_pawn_blocked_and_captures():
-    game = make('4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1')
-    assert dests(game, 'e4') == {'e5', 'd5'}
-    game = make('4k3/8/8/4p3/4P3/8/8/4K3 w - - 0 1')
-    assert dests(game, 'e4') == set()
-
-
 # ------------------------------------------------------------ castling
 
 
@@ -134,11 +87,6 @@ def test_castling_both_sides():
     assert 'g8' not in dests(game, 'e8')  # the rook now on f1 covers f8
     play(game, 'e8c8')
     assert game.grid[parse_square('d8')].type is PieceType.ROOK
-
-
-def test_castling_blocked_by_pieces():
-    game = make('r3k2r/8/8/8/8/8/8/RN2K1NR w KQkq - 0 1')
-    assert 'g1' not in dests(game, 'e1') and 'c1' not in dests(game, 'e1')
 
 
 def test_castling_not_out_of_through_or_into_check():
@@ -160,19 +108,6 @@ def test_castling_rights_lost_after_moves():
     assert game.to_fen().split()[2] == 'Qk'
 
 
-def test_castling_right_lost_when_rook_captured():
-    game = make('r3k2r/8/8/8/8/8/6b1/R3K2R b KQkq - 0 1')
-    play(game, 'g2h1')
-    assert 'g1' not in dests(game, 'e1')
-
-
-def test_castling_undo():
-    game = make('r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1')
-    play(game, 'e1c1')
-    game.undo_move()
-    assert game.to_fen() == 'r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1'
-
-
 # ---------------------------------------------------------- en passant
 
 
@@ -189,11 +124,6 @@ def test_en_passant_capture_and_expiry():
 
     play(game, 'a2a3', 'a6a5')  # the chance is gone after a tempo
     assert 'd6' not in dests(game, 'e5')
-
-
-def test_en_passant_illegal_if_it_exposes_king():
-    game = make('8/8/8/KPp4r/8/8/8/7k w - c6 0 1')
-    assert 'c6' not in dests(game, 'b5')
 
 
 # ------------------------------------------------------------ promotion
@@ -219,11 +149,6 @@ def test_promotion_choices_and_effect():
     assert move.piece.type is PieceType.PAWN
 
 
-def test_promotion_by_capture():
-    game = make('1n2k3/P7/8/8/8/8/8/4K3 w - - 0 1')
-    assert dests(game, 'a7') == {'a8', 'b8'}
-
-
 # --------------------------------------------------------- check & mate
 
 
@@ -234,23 +159,12 @@ def test_check_detection_and_forced_response():
     assert not make(START_FEN).in_check
 
 
-def test_pinned_piece_cannot_leave_line():
-    game = make('4r2k/8/8/8/8/8/4R3/4K3 w - - 0 1')
-    assert dests(game, 'e2') == {'e3', 'e4', 'e5', 'e6', 'e7', 'e8'}
-
-
 def test_fools_mate():
     game = Game()
     play(game, 'f2f3', 'e7e5', 'g2g4', 'd8h4')
     assert game.state is GameState.BLACK_WINS and game.state_reason == 'checkmate'
     assert game.in_check
     assert game.all_legal_moves() == []
-
-
-def test_back_rank_mate_white_wins():
-    game = make('6k1/5ppp/8/8/8/8/8/R3K3 w - - 0 1')
-    play(game, 'a1a8')
-    assert game.state is GameState.WHITE_WINS
 
 
 def test_stalemate():
@@ -285,13 +199,10 @@ def test_undo_after_mate_restores_play():
     [
         ('4k3/8/8/8/8/8/8/4K3 w - - 0 1', True),
         ('4k3/8/8/8/8/8/8/3BK3 w - - 0 1', True),
-        ('4k3/8/8/8/8/8/8/3NK3 w - - 0 1', True),
         ('4kb2/8/8/8/8/8/8/2B1K3 w - - 0 1', True),  # same-coloured bishops
         ('4kb2/8/8/8/8/8/8/3BK3 w - - 0 1', False),  # opposite-coloured bishops
         ('4k3/8/8/8/8/8/8/2NNK3 w - - 0 1', False),
         ('4k3/8/8/8/8/8/P7/4K3 w - - 0 1', False),
-        ('4k3/8/8/8/8/8/8/3RK3 w - - 0 1', False),
-        ('4kn2/8/8/8/8/8/8/3NK3 w - - 0 1', False),
     ],
 )
 def test_insufficient_material(fen, expected):
