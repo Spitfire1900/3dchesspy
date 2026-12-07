@@ -43,7 +43,7 @@ def bell(freq, dur, decay=0.25, bright=1.0, glide=None, seed=0):
         (6.9, 0.07, 5.0),
     ]
     f = freq * (1 + (glide - 1) * np.clip(t / (dur * 0.8), 0, 1) ** 2) if glide else freq
-    phase = 2 * np.pi * np.cumsum(np.broadcast_to(f, t.shape)) / SR  # f may be a constant
+    phase = 2 * np.pi * np.cumsum(f) / SR
     y = np.zeros_like(t)
     for ratio, amp, dk in partials:
         a = amp if ratio == 1.0 else amp * bright
