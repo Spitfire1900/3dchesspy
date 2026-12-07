@@ -369,6 +369,7 @@ class HomeScreen:
         self._stashed: list[Entity] = []
         self._teardown = None
         self.hosted = False  # a mode other than 3Dc owns the window
+        self.tut_choice = 0  # which game's tutorial the Tutorial row starts
         self._aspect = 0.0
         self._flash_until = 0.0
 
@@ -527,6 +528,18 @@ class HomeScreen:
                                  pressed_color=color.rgba32(240, 176, 70, 255), scale=(0.27, 0.05),
                                  position=(left + 0.135, -ih / 2 + 0.045, -0.02))  # fmt: skip
         self.launch_btn.on_click = self.activate
+        # The Tutorial row swaps the launch button for one button per game.
+        self.tut_buttons: list[tuple[Button, Text]] = []
+        for k, m in enumerate(registry.MODES):
+            pos = (left + 0.1 + k * 0.215, -ih / 2 + 0.045)
+            b = Button(parent=ip, text='', color=BUTTON_ON, highlight_color=color.rgba32(214, 150, 50, 255),
+                       pressed_color=color.rgba32(240, 176, 70, 255), scale=(0.2, 0.05),
+                       position=(*pos, -0.02))  # fmt: skip
+            b.on_click = lambda i=k: self._start_tutorial(i)
+            b.on_mouse_enter = lambda i=k: self._pick_tutorial(i)
+            label = Text(parent=ip, text=m.title if len(m.title) <= 14 else 'Star Trek 3D',
+                         origin=(0, 0), position=(*pos, -0.03), scale=0.95)  # fmt: skip
+            self.tut_buttons.append((b, label))
         self.launch_lbl = Text(parent=ip, text='LAUNCH   [ENTER]', origin=(0, 0),
                                position=(left + 0.135, -ih / 2 + 0.045, -0.03), scale=1.1,
                                color=color.rgb32(36, 10, 22))  # fmt: skip
@@ -543,7 +556,7 @@ class HomeScreen:
                                 scale=(0.002, ih - 0.1), position=(sx - 0.03, 0, -0.01))  # fmt: skip
 
         self.hint = Text(parent=root,
-                         text='UP / DOWN  select      ENTER  launch      1-3  jump      ESC  quit',
+                         text='UP / DOWN  select      LEFT / RIGHT  choose tutorial      ENTER  launch      1-3  jump      ESC  quit',
                          origin=(0, 0), position=(0, -0.474, -0.01), scale=0.8, color=TEXT_DIM)  # fmt: skip
         self.flash = Text(parent=root, text='', origin=(0.5, 0), position=(W - 0.05, -0.474, -0.01),
                           scale=0.9, color=color.rgb32(255, 150, 120))  # fmt: skip
@@ -598,6 +611,10 @@ class HomeScreen:
         if index != self.selected and not quiet:
             self.app.sound.play('ui_click')
         self.selected = index
+        tutorial_row = self.items[index] == ('sys', 'tutorial')
+        self.launch_btn.enabled = self.launch_lbl.enabled = not tutorial_row
+        for b, label in self.tut_buttons:
+            b.enabled = label.enabled = tutorial_row
         dark = color.rgb32(40, 12, 24)
         for i, r in enumerate(self.rows):
             on = i == index
@@ -628,7 +645,7 @@ class HomeScreen:
             self.preview.show(mode.id)
         else:
             info = {
-                'tutorial': ('Tutorial', 'Seven short hands-on lessons in 3Dc.', '3dc'),
+                'tutorial': ('Tutorial', 'Short hands-on lessons. Choose a game.', None),
                 'help': ('Help', 'The manual: pieces, boards, camera and tips.', '3dc'),
                 'settings': ('Settings', 'Music, sound, glow and volume.', '3dc'),
                 'quit': ('Quit', 'Leave the station.', None),
@@ -640,11 +657,28 @@ class HomeScreen:
             self.i_status.text = ''
             self.spec_rule.enabled = False
             self.launch_lbl.text = 'QUIT   [ENTER]' if key == 'quit' else 'OPEN   [ENTER]'
-            if info[2]:
+            if tutorial_row:
+                self._pick_tutorial(self.tut_choice)
+            elif info[2]:
                 self.pv_name.text = '3DC'
                 self.preview.show(info[2])
             else:
                 self.pv_name.text = ''
+
+    def _pick_tutorial(self, choice: int) -> None:
+        """Highlight which game's tutorial ENTER will start, and preview it."""
+        self.tut_choice = choice % len(registry.MODES)
+        for k, (b, label) in enumerate(self.tut_buttons):
+            on = k == self.tut_choice
+            b.color = color.rgba32(206, 148, 58, 255) if on else color.rgba32(90, 40, 52, 255)
+            label.color = color.rgb32(36, 10, 22) if on else color.rgb32(238, 222, 196)
+        mode = registry.MODES[self.tut_choice]
+        self.pv_name.text = mode.title.upper()
+        self.preview.show(mode.id)
+
+    def _start_tutorial(self, choice: int) -> None:
+        self.tut_choice = choice
+        self.launch(registry.MODES[choice].id, tutorial=True)
 
     def _say(self, text: str) -> None:
         self.flash.text = text
@@ -653,12 +687,14 @@ class HomeScreen:
     # ----------------------------------------------------------------- launch
     def activate(self) -> None:
         kind, key = self.items[self.selected]
-        if kind == 'sys':
+        if key == 'tutorial':
+            self._start_tutorial(self.tut_choice)
+        elif kind == 'sys':
             self._system(key)
         else:
             self.launch(key)
 
-    def launch(self, mode_id: str) -> None:
+    def launch(self, mode_id: str, tutorial: bool = False) -> None:
         mode = registry.get(mode_id)
         fn = mode.load() if mode else None
         if fn is None:
@@ -672,7 +708,7 @@ class HomeScreen:
         if mode_id != '3dc':  # a hosted mode brings its own scene, input and music
             self.hosted = True
             self.app.ambience.stop()
-        result = fn(self.app)
+        result = fn(self.app, tutorial=tutorial)
         self._teardown = result if callable(result) else None
 
     def _system(self, key: str) -> None:
@@ -681,8 +717,7 @@ class HomeScreen:
             application.quit()
             return
         self.resume_game()
-        {'tutorial': app._tut_start, 'help': app._toggle_help,
-         'settings': app._toggle_settings}[key]()  # fmt: skip
+        {'help': app._toggle_help, 'settings': app._toggle_settings}[key]()
 
     # ------------------------------------------------------ per-frame / input
     def input(self, key: str) -> None:
@@ -692,6 +727,9 @@ class HomeScreen:
             self._select(self.selected + 1)
         elif key in ('up arrow', 'shift tab', 'w'):
             self._select(self.selected - 1)
+        elif key in ('left arrow', 'right arrow', 'a', 'd'):
+            if self.items[self.selected][1] == 'tutorial':
+                self._pick_tutorial(self.tut_choice + (1 if key in ('right arrow', 'd') else -1))
         elif key in ('enter', 'return', 'space'):
             self.activate()
         elif key == 'escape':

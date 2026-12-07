@@ -49,6 +49,7 @@ from chess3d.engine import Move, PieceType
 from chess3d.shaders import set_camera_position
 from chess3d.standard.engine import PROMOTABLE, Game
 from chess3d.standard.guide import HELP_SECTIONS, PIECE_GUIDE, PIECE_ORDER
+from chess3d.standard.tutorial import FINISHED, LESSONS
 
 __all__ = ['StandardChess3D', 'launch_standard']
 
@@ -68,6 +69,8 @@ class StandardChess3D(Chess3D):
     HELP_SECTIONS = HELP_SECTIONS
     PIECE_GUIDE = PIECE_GUIDE
     PIECE_ORDER = PIECE_ORDER
+    TUTORIAL_LESSONS = LESSONS
+    TUTORIAL_FINISHED = FINISHED
     CAM_CENTER = Vec3(0.0, 0.8, 0.0)
     CAM_YAW = 214.0
     CAM_PITCH = 38.0
@@ -122,23 +125,6 @@ class StandardChess3D(Chess3D):
 
     def _is_light_square(self, pos) -> bool:
         return (pos[1] + pos[2]) % 2 == 1  # a1 is dark
-
-    def _build_tutorial(self) -> None:
-        """No tutorial in this mode (the 3Dc lessons teach the 3D pieces)."""
-
-    def _build_right_bar(self, right: Vec2, divider) -> None:
-        if self.on_exit is None:
-            bar = self._panel(Vec2(right.x - 0.03 - 0.4 / 2, -0.449), (0.4, 0.056))
-            self._bar_button(bar, 'Help', 'help', -0.085, 0.17, self._toggle_help)
-            divider(bar, 0.0)
-            self._bar_button(bar, 'Quit', 'quit', 0.1, 0.17, self._quit)
-            return
-        bar = self._panel(Vec2(right.x - 0.03 - 0.5 / 2, -0.449), (0.5, 0.056))
-        self._bar_button(bar, 'Help', 'help', -0.155, 0.16, self._toggle_help)
-        divider(bar, -0.07)
-        self._bar_button(bar, 'Menu', 'home', 0.0, 0.14, self._leave)
-        divider(bar, 0.08)
-        self._bar_button(bar, 'Quit', 'quit', 0.17, 0.14, self._quit)
 
     def _quit(self) -> None:
         from ursina import application
@@ -208,9 +194,16 @@ class StandardChess3D(Chess3D):
         super()._play_move(move, promotion)
 
     def _on_new_game(self) -> None:
+        self._forget_moves()
+        super()._on_new_game()
+
+    def _tut_load(self, index: int) -> None:
+        self._forget_moves()
+        super()._tut_load(index)
+
+    def _forget_moves(self) -> None:
         self._san = []
         self._shown_moves = -1
-        super()._on_new_game()
 
     # --------------------------------------------------------------- teardown
 
@@ -251,6 +244,9 @@ def launch_standard(
     return StandardChess3D(host_module, app=app, on_exit=on_exit)
 
 
-def launch_from_home(home_app):
+def launch_from_home(home_app, tutorial: bool = False):
     """Home-screen registry entry: run on the home screen's window; returns the teardown."""
-    return launch_standard(home_app.app, on_exit=home_app.home.show).stop
+    mode = launch_standard(home_app.app, on_exit=home_app.home.show)
+    if tutorial:
+        mode._tut_start()
+    return mode.stop

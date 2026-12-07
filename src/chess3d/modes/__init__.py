@@ -4,9 +4,10 @@ A mode is a title, a tagline, some spec lines and a *lazily imported* launch
 callable (``module:function``).  Missing modules or unimplemented stubs never
 crash the menu; they report availability ``'missing'`` / ``'soon'`` instead.
 
-Launch contract: ``launch(app)`` takes over the window (the home screen has
+Launch contract: ``launch(app, tutorial=False)`` takes over the window (the home screen has
 already hidden the 3Dc scene) and may return a zero-argument teardown callable;
-the home screen calls it before it re-opens.  A mode module that is still a stub
+the home screen calls it before it re-opens.  With ``tutorial`` the mode starts
+in its tutorial.  A mode module that is still a stub
 sets ``IMPLEMENTED = False``.
 
 ``python -m chess3d --mode <id>`` or ``CHESS3D_MODE=<id>`` skips the home screen.
@@ -88,9 +89,9 @@ MODES: tuple[Mode, ...] = (
         'launch_from_home',
         (214, 52, 66),
         (
-            ('PLAYERS', '2'),
+            ('PLAYERS', '2, or vs computer'),
             ('BOARDS', '3 tiers + 4 attack'),
-            ('PIECES', '10 a side'),
+            ('PIECES', '16 a side'),
             ('DIFFICULTY', 'Advanced'),
         ),
     ),

@@ -87,6 +87,7 @@ from chess3d.startrek.engine import (
     TriDGame,
 )
 from chess3d.startrek.guide import HELP_BODY, HELP_TITLE, PIECE_ROLE
+from chess3d.startrek.tutorial import FINISHED, LESSONS
 
 GAP = 3.0  # vertical spacing between layers
 PIECE_SCALE = 0.85
@@ -153,6 +154,9 @@ class StarTrekChess(Chess3D):
 
     # the 3Dc light beams assume its level spacing, so that option is not offered here
     SETTINGS_ROWS = tuple(row for row in Chess3D.SETTINGS_ROWS if row[0] != 'guides')
+
+    TUTORIAL_LESSONS = LESSONS
+    TUTORIAL_FINISHED = FINISHED
 
     def __init__(self, on_exit=None) -> None:  # noqa: D107 - deliberately no super().__init__
         self.on_exit = on_exit
@@ -421,7 +425,8 @@ class StarTrekChess(Chess3D):
 
     def _refresh_handles(self) -> None:
         game = self.game
-        human = not (self.cpu_level and game.to_move in self.cpu_sides)
+        human = self.tutorial is not None or not (self.cpu_level and game.to_move in self.cpu_sides)
+        human = human and not self._tut_wait
         available: dict[tuple[str, int], BoardMove] = {}
         if human and game.state is GameState.PLAYING and self.pending_promotion is None:
             for move in game.legal_board_moves():
@@ -555,6 +560,7 @@ class StarTrekChess(Chess3D):
         self.lesson_panel = Entity(parent=camera.ui, enabled=False)
         self._build_help()
         self._build_settings()
+        self._build_tutorial()
         self._anchor_ui()
 
     def _toggle_lesson(self) -> None:
@@ -598,7 +604,7 @@ class StarTrekChess(Chess3D):
 
     def _build_bottom_bars(self, left, right) -> None:
         divider = self._bar_divider
-        left_bar = self._panel(Vec2(left.x + 0.03 + 0.9 / 2, -0.449), (0.9, 0.056))
+        left_bar = self._bottom_bar(left, 0.9)
         self._bar_button(left_bar, 'New Game', 'refresh', -0.355, 0.19, self._on_new_game)
         divider(left_bar, -0.26)
         self._bar_button(left_bar, 'Undo', 'undo', -0.19, 0.14, self._on_undo)
@@ -613,11 +619,13 @@ class StarTrekChess(Chess3D):
         divider(left_bar, 0.26)
         self._bar_button(left_bar, 'Settings', 'gear', 0.355, 0.19, self._toggle_settings)
 
-        right_bar = self._panel(Vec2(right.x - 0.03 - 0.34 / 2, -0.449), (0.34, 0.056))
-        self._bar_button(right_bar, 'Help', 'help', -0.075, 0.16, self._toggle_help)
-        divider(right_bar, 0.015)
-        label = 'Menu' if self.on_exit else 'Quit'
-        self._bar_button(right_bar, label, 'quit', 0.095, 0.15, self._leave)
+        right_bar = self._bottom_bar(right, 0.5)
+        self._bar_button(right_bar, 'Tutorial', 'lesson', -0.15, 0.18, self._tut_start)
+        divider(right_bar, -0.055)
+        self._bar_button(right_bar, 'Help', 'help', 0.02, 0.13, self._toggle_help)
+        divider(right_bar, 0.09)
+        label, icon = ('Menu', 'home') if self.on_exit else ('Quit', 'quit')
+        self._bar_button(right_bar, label, icon, 0.17, 0.14, self._leave)
 
     def _leave(self) -> None:
         if self.on_exit:
@@ -785,6 +793,7 @@ class StarTrekChess(Chess3D):
                 self.pending_promotion is None
                 and not self._modal_open()
                 and not self._cpu_busy
+                and not self._tut_wait
                 and hovered.enabled
             ):
                 self._play_board_move(move)
@@ -804,12 +813,20 @@ class StarTrekChess(Chess3D):
         else:
             event = 'move_cross'
         self.sound.play(event)
+        if self.tutorial is not None:
+            self._tut_after_move(move)
+            return
         self._cpu_maybe_move()
+
+    def _tut_after_move(self, move) -> None:
+        super()._tut_after_move(move)
+        self._refresh_handles()  # none while a solved lesson waits for Next
 
     def _cpu_maybe_move(self) -> None:
         game = self.game
         if (
             self.cpu_level is None
+            or self.tutorial is not None
             or self._cpu_busy
             or game.state is not GameState.PLAYING
             or game.to_move not in self.cpu_sides
@@ -832,6 +849,7 @@ class StarTrekChess(Chess3D):
         self._sync()
 
     def _on_new_game(self) -> None:
+        self._tut_close()
         if self.pending_promotion is not None:
             self.promo_panel.enabled = False
             self.pending_promotion = None
@@ -842,7 +860,7 @@ class StarTrekChess(Chess3D):
         self.sound.play('new_game')
 
     def input(self, key: str) -> None:
-        if key == 'escape' and not self._modal_open():
+        if key == 'escape' and not self._modal_open() and self.tutorial is None:
             self._leave()
             return
         super().input(key)
@@ -939,6 +957,9 @@ def launch_startrek(app=None, on_exit=None) -> StarTrekMode:
     return StarTrekMode(app, on_exit).start()
 
 
-def launch_from_home(home_app):
+def launch_from_home(home_app, tutorial: bool = False):
     """Home-screen registry entry: run on the home screen's window; returns the teardown."""
-    return launch_startrek(home_app.app, on_exit=home_app.home.show).stop
+    mode = launch_startrek(home_app.app, on_exit=home_app.home.show)
+    if tutorial:
+        mode.chess._tut_start()
+    return mode.stop

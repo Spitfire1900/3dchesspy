@@ -406,6 +406,9 @@ def _clamp(value: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, value))
 
 
+TUTORIAL_WRAP = 33  # characters per line in the coach panel
+
+
 class Chess3D:
     """The game: three stacked boards, click-to-move, one fixed camera."""
 
@@ -423,6 +426,8 @@ class Chess3D:
     PROMOTION_CHOICES = PROMOTABLE
     HELP_SECTIONS = HELP_SECTIONS
     PIECE_GUIDE = PIECE_GUIDE
+    TUTORIAL_LESSONS = TUTORIAL_LESSONS
+    TUTORIAL_FINISHED = TUTORIAL_FINISHED
     PIECE_ORDER = PIECE_ORDER
     CAM_CENTER, CAM_YAW, CAM_PITCH, CAM_DIST = CAM_CENTER, CAM_YAW, CAM_PITCH, CAM_DIST
     MIN_DIST, MAX_DIST = MIN_DIST, MAX_DIST
@@ -819,7 +824,7 @@ class Chess3D:
 
     def _rebuild_piece_entities(self) -> None:
         for entity in self.piece_entities.values():
-            destroy(entity)
+            home_padd.destroy_tree(entity)  # destroy() alone would leak the parts
         self.piece_entities = {
             id(piece): self._make_piece_entity(piece) for piece in self.game.pieces
         }
@@ -948,6 +953,7 @@ class Chess3D:
         self._layout_aspect = aspect
         self._ui_left.x = window.top_left.x - self._ui_ref_left
         self._ui_right.x = window.top_right.x - self._ui_ref_right
+        self._fit_bars()
         self._apply_camera()
 
     def _glyph(self, parent, x, y, size=0.012, rgb=BRASS_RGB) -> None:
@@ -1078,7 +1084,7 @@ class Chess3D:
         """Right-hand card: a high-level summary of the selected / inspected piece,
         with a button that opens the full lesson (or the help when idle)."""
         x_center = window.top_right.x - 0.03 - 0.15
-        card = self._panel(Vec2(x_center, 0.23), (0.30, 0.48))
+        card = self.card_panel = self._panel(Vec2(x_center, 0.23), (0.30, 0.48))
         left_x = -0.135
         self.card_title = Text(
             parent=card,
@@ -1218,6 +1224,22 @@ class Chess3D:
         self.sound.play('ui_click')
         handler()
 
+    def _bottom_bar(self, corner: Vec2, width: float) -> Entity:
+        """A button bar hugging the bottom ``corner`` of the screen."""
+        side = 1 if corner.x > 0 else -1
+        bar = self._panel(Vec2(corner.x - side * (0.03 + width / 2), -0.449), (width, 0.056))
+        self._bars = [*getattr(self, '_bars', ()), (bar, width, side)]
+        return bar
+
+    def _fit_bars(self) -> None:
+        """Shrink the bottom bars when they would not fit side by side."""
+        total = sum(width for _, width, _ in self._bars)
+        k = min(1.0, (window.aspect_ratio - 0.08) / total)
+        for bar, width, side in self._bars:
+            ref = self._ui_ref_right if side > 0 else self._ui_ref_left
+            bar.scale = k
+            bar.x = ref - side * (0.03 + width * k / 2)
+
     def _build_bottom_bars(self, left: Vec2, right: Vec2) -> None:
         def divider(parent, x):
             for sy in (-1, 1):
@@ -1230,9 +1252,7 @@ class Chess3D:
                 )
             self._glyph(parent, x, 0, 0.011)
 
-        # Widths are tight on purpose: at the 960x600 minimum window the UI is
-        # 1.6 wide, and both bars (plus gutters) must fit side by side.
-        left_bar = self._panel(Vec2(left.x + 0.03 + 0.9 / 2, -0.449), (0.9, 0.056))
+        left_bar = self._bottom_bar(left, 0.9)
         self._bar_button(left_bar, 'New Game', 'refresh', -0.355, 0.19, self._on_new_game)
         divider(left_bar, -0.26)
         self._bar_button(left_bar, 'Undo', 'undo', -0.19, 0.14, self._on_undo)
@@ -1250,7 +1270,7 @@ class Chess3D:
         self._build_right_bar(right, divider)
 
     def _build_right_bar(self, right: Vec2, divider) -> None:
-        right_bar = self._panel(Vec2(right.x - 0.03 - 0.66 / 2, -0.449), (0.66, 0.056))
+        right_bar = self._bottom_bar(right, 0.66)
         self._bar_button(right_bar, 'Tutorial', 'lesson', -0.245, 0.19, self._tut_start)
         divider(right_bar, -0.145)
         self._bar_button(right_bar, 'Help', 'help', -0.07, 0.15, self._toggle_help)
@@ -1340,59 +1360,43 @@ class Chess3D:
     # ------------------------------------------------------------ tutorial
 
     def _build_tutorial(self) -> None:
-        """Coach panel, top centre; hidden unless the tutorial is running."""
-        w, h = 0.92, 0.25
-        panel = self._panel(Vec2(0, 0.305), (w, h), alpha=238)
+        """Coach panel; takes the piece card's place while the tutorial runs, so
+        it never covers the boards."""
+        w, h = 0.30, 0.48
+        panel = self._panel(Vec2(window.top_right.x - 0.03 - w / 2, 0.23), (w, h), alpha=238)
         self.tut_panel = panel
-        left_x = -w / 2 + 0.03
-        self.tut_title = Text(
-            parent=panel,
-            text='',
-            origin=(-0.5, 0.5),
-            position=(left_x, h / 2 - 0.02),
-            scale=1.25,
-            color=BRASS_TEXT,
-        )
-        self.tut_progress = Text(
-            parent=panel,
-            text='',
-            origin=(0.5, 0.5),
-            position=(w / 2 - 0.03, h / 2 - 0.028),
-            scale=0.85,
-            color=TEXT_DIM,
-        )
-        self.tut_body = Text(
-            parent=panel,
-            text='',
-            origin=(-0.5, 0.5),
-            position=(left_x, h / 2 - 0.07),
-            scale=0.78,
-            color=TEXT_MAIN,
-        )
-        self.tut_feedback = Text(
-            parent=panel,
-            text='',
-            origin=(-0.5, 0.5),
-            position=(left_x, -h / 2 + 0.085),
-            scale=0.8,
-            color=TEXT_MAIN,
-        )
+        left_x = -0.135
 
-        def button(label, x, width, handler):
+        def text(y, scale, tint):
+            return Text(
+                parent=panel,
+                text='',
+                origin=(-0.5, 0.5),
+                position=(left_x, y),
+                scale=scale,
+                color=tint,
+            )
+
+        self.tut_title = text(0.215, 1.1, BRASS_TEXT)
+        self.tut_progress = text(0.182, 0.7, TEXT_DIM)
+        self.tut_body = text(0.145, 0.68, TEXT_MAIN)
+        self.tut_feedback = text(-0.06, 0.68, TEXT_MAIN)
+
+        def button(label, y, handler):
             b = Button(
                 parent=panel,
                 text=label,
-                scale=(width, 0.04),
-                position=(x, -h / 2 + 0.035),
+                scale=(0.26, 0.04),
+                position=(0, y),
                 color=BUTTON_FILL,
             )
             b.text_entity.color = TEXT_MAIN
             b.on_click = partial(self._clicked, handler)
             return b
 
-        self.tut_exit_btn = button('Exit tutorial', left_x + 0.11, 0.22, self._tut_exit)
-        self.tut_skip_btn = button('Skip lesson', w / 2 - 0.13, 0.2, self._tut_next)
-        self.tut_next_btn = button('Next', w / 2 - 0.13, 0.2, self._tut_next)
+        self.tut_skip_btn = button('Skip lesson', -0.158, self._tut_next)
+        self.tut_next_btn = button('Next', -0.158, self._tut_next)
+        self.tut_exit_btn = button('Exit tutorial', -0.208, self._tut_exit)
         self.tut_next_btn.color = BUTTON_ON
         panel.enabled = False
 
@@ -1403,19 +1407,21 @@ class Chess3D:
             self.pending_promotion = None
         for panel in (self.help_panel, self.settings_panel, self.lesson_panel):
             panel.enabled = False
+        self.card_panel.enabled = False
         self.tut_panel.enabled = True
         self._tut_load(0)
 
     def _tut_load(self, index: int) -> None:
         self.tutorial = index
         self._tut_wait = False
-        TUTORIAL_LESSONS[index].setup(self.game)
+        self.TUTORIAL_LESSONS[index].setup(self.game)
         self._rebuild_piece_entities()
         self._sync()
-        lesson = TUTORIAL_LESSONS[index]
+        lesson = self.TUTORIAL_LESSONS[index]
         self.tut_title.text = lesson.title
-        self.tut_progress.text = f'Lesson {index + 1} of {len(TUTORIAL_LESSONS)}'
-        self.tut_body.text = '\n'.join(lesson.text)
+        self.tut_progress.text = f'Lesson {index + 1} of {len(self.TUTORIAL_LESSONS)}'
+        about, _, goal = ' '.join(lesson.text).partition('Goal: ')
+        self.tut_body.text = wrap((about.strip(), f'Goal: {goal}'), TUTORIAL_WRAP)
         self.tut_feedback.text = ''
         self.tut_feedback.color = TEXT_MAIN
         self.tut_next_btn.enabled = False
@@ -1425,34 +1431,39 @@ class Chess3D:
     def _tut_next(self) -> None:
         if self.tutorial is None:
             return
-        if self.tutorial + 1 < len(TUTORIAL_LESSONS):
+        if self.tutorial + 1 < len(self.TUTORIAL_LESSONS):
             self._tut_load(self.tutorial + 1)
         else:
             self._tut_exit()
 
+    def _tut_close(self) -> None:
+        """Drop out of the tutorial, if it is running, leaving the board as is."""
+        if self.tutorial is not None:
+            self.tutorial = None
+            self._tut_wait = False
+            self.tut_panel.enabled = False
+            self.card_panel.enabled = True
+
     def _tut_exit(self) -> None:
-        self.tutorial = None
-        self._tut_wait = False
-        self.tut_panel.enabled = False
         self._on_new_game()
 
     def _tut_after_move(self, move: Move) -> None:
         """Judge a move made during the tutorial (called after it was applied)."""
-        lesson = TUTORIAL_LESSONS[self.tutorial]
+        lesson = self.TUTORIAL_LESSONS[self.tutorial]
         if lesson.goal(self.game, move):
             self._tut_wait = True
-            last = self.tutorial + 1 >= len(TUTORIAL_LESSONS)
-            self.tut_feedback.text = lesson.done
+            last = self.tutorial + 1 >= len(self.TUTORIAL_LESSONS)
+            self.tut_feedback.text = wrap((lesson.done,), TUTORIAL_WRAP)
             self.tut_feedback.color = color.rgb32(150, 235, 160)
             self.tut_skip_btn.enabled = False
             self.tut_next_btn.text = 'Finish' if last else 'Next'
             self.tut_next_btn.enabled = True
             if last:
-                self.tut_body.text = '\n'.join(TUTORIAL_FINISHED)
+                self.tut_body.text = wrap(self.TUTORIAL_FINISHED, TUTORIAL_WRAP)
                 self.tut_title.text = 'Tutorial complete'
             return
         self.game.undo_move()  # wrong answer: put it back and let them retry
-        self.tut_feedback.text = lesson.retry
+        self.tut_feedback.text = wrap((lesson.retry,), TUTORIAL_WRAP)
         self.tut_feedback.color = color.rgb32(255, 200, 120)
         self._sync()
 
@@ -2117,10 +2128,7 @@ class Chess3D:
             self._cpu_maybe_move()
 
     def _on_new_game(self) -> None:
-        if self.tutorial is not None:
-            self.tutorial = None
-            self._tut_wait = False
-            self.tut_panel.enabled = False
+        self._tut_close()
         if self.pending_promotion is not None:
             self.promo_panel.enabled = False
             self.pending_promotion = None
@@ -2273,7 +2281,7 @@ class Chess3D:
             return f'Draw - {game.state_reason}.'
         side = 'White' if game.to_move is Color.WHITE else 'Black'
         if self.tutorial is not None:
-            return f'Tutorial {self.tutorial + 1}/{len(TUTORIAL_LESSONS)}'
+            return f'Tutorial {self.tutorial + 1}/{len(self.TUTORIAL_LESSONS)}'
         if self._cpu_busy:
             return f'{side} (computer) is thinking...'
         if game.in_check:

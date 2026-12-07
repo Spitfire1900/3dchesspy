@@ -1,4 +1,4 @@
-"""The tutorial level: a short run of hand-built teaching positions.
+"""The 3Dc tutorial, and the :class:`Lesson` type every mode's tutorial uses.
 
 Pure data (no UI imports), like :mod:`chess3d.guide`.  Each :class:`Lesson`
 sets up a tiny position, tells the player what to do, and says what counts as
@@ -47,13 +47,18 @@ def _gives_check(game: Game, move: Move) -> bool:
 class Lesson:
     title: str
     text: tuple[str, ...]  # short lines shown in the tutorial panel
-    pieces: tuple[tuple[PieceType, Color, Pos], ...]
     goal: Goal
     retry: str  # shown when a legal move misses the goal
     done: str  # shown when the goal is reached
+    pieces: tuple[tuple[PieceType, Color, Pos], ...] = ()
+    base: tuple[tuple[PieceType, Color, Pos], ...] = _BASE  # on the board in every lesson
+    fen: str = ''  # standard chess describes the whole position this way instead
 
-    def setup(self, game: Game) -> None:
-        game.setup(_BASE + self.pieces)
+    def setup(self, game) -> None:
+        if self.fen:
+            game.set_fen(self.fen)
+        else:
+            game.setup(self.base + self.pieces)
 
 
 LESSONS: tuple[Lesson, ...] = (

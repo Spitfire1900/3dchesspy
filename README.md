@@ -47,12 +47,15 @@ each exposes `launch_from_home(app)` which returns its teardown callable.
 
 ### Tutorial
 
-The **Tutorial** button (bottom right) runs seven short hands-on lessons: pawn,
-rook, bishop, knight, moving between boards, the queen and giving check. Each
-lesson sets up a tiny position, tells you the goal, and lets you retry wrong
-moves (they are taken back). Skip a lesson or leave at any time; Esc or New Game
-exits. Lessons live in `src/chess3d/tutorial.py` and are tested for
-solvability in `tests/test_tutorial.py`.
+Every mode has its own tutorial: press **Tutorial** in the bottom bar, or pick
+the Tutorial row on the home screen and choose a game (Left / Right, Enter).
+3Dc has seven lessons, Standard Chess nine (including castling, en passant,
+promotion and checkmate) and Star Trek 3D Chess seven (including sliding an
+attack board). Each lesson sets up a tiny position, tells you the goal, and
+takes back wrong moves so you can retry. Skip a lesson or leave at any time;
+Esc or New Game exits. Lessons live in `tutorial.py` under `src/chess3d/`,
+`standard/` and `startrek/`, and are tested for solvability in
+`tests/test_tutorial.py`.
 
 ### New-player help
 
