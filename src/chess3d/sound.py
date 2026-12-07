@@ -52,7 +52,7 @@ class SoundBank:
             self._clips[event] = clip
         return self._clips[event]
 
-    def play(self, event: str) -> None:
+    def play(self, event: str, gain: float = 1.0) -> None:
         if not self.enabled:
             return
         clip = self._clip(event)
@@ -60,7 +60,7 @@ class SoundBank:
             clip = self._clip('move')
         if clip is None:
             return
-        clip.volume = self.volume
+        clip.volume = self.volume * gain
         clip.play(start=0)
 
 
@@ -94,6 +94,7 @@ class Ambience:
         self._bag: list[str] = []
         self._last: str | None = None
         self._started = False
+        self._paused = False
         self._elapsed = 0.0  # seconds into the current track
         self._next_elapsed = 0.0
 
@@ -139,10 +140,12 @@ class Ambience:
     def start(self) -> None:
         if not self.enabled:
             return
-        if self._started:  # resume after a pause
-            for pack in (self.current, self.upcoming):
-                if pack is not None:
-                    self._clip(pack).resume()
+        if self._started:
+            if self._paused:
+                self._paused = False
+                for pack in (self.current, self.upcoming):
+                    if pack is not None:
+                        self._clip(pack).resume()
             return
         pack = self.pick_next()
         if pack is None:
@@ -152,6 +155,9 @@ class Ambience:
         self._begin(pack, self.volume)
 
     def stop(self) -> None:
+        if not self._started or self._paused:
+            return  # pausing a paused clip would lose its pitch, leaving it silent
+        self._paused = True
         for pack in (self.current, self.upcoming):
             if pack is not None:
                 self._clip(pack).pause()

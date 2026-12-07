@@ -609,7 +609,7 @@ class HomeScreen:
         n = len(self.items)
         index %= n
         if index != self.selected and not quiet:
-            self.app.sound.play('ui_click')
+            self.app.sound.play('ui_click', gain=0.4)  # hovering is frequent: keep it soft
         self.selected = index
         tutorial_row = self.items[index] == ('sys', 'tutorial')
         self.launch_btn.enabled = self.launch_lbl.enabled = not tutorial_row

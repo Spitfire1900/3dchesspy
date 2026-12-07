@@ -79,3 +79,16 @@ def test_single_pack_loops_and_missing_packs_are_skipped():
     amb = Ambience(packs=('a', 'b'), loader=clips.get, rng=random.Random(0))
     amb.start()
     assert amb.current == 'a'
+
+
+def test_stopping_twice_pauses_once():
+    amb, clips = make(0)
+    clip = clips[amb.current]
+    calls = []
+    clip.pause = lambda: calls.append('pause')
+    clip.resume = lambda: calls.append('resume')
+    amb.stop()
+    amb.stop()
+    amb.start()
+    amb.start()
+    assert calls == ['pause', 'resume']
