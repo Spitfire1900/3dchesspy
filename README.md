@@ -63,7 +63,7 @@ otherwise, and `CHESS3D_CONFIG_DIR` moves the config file.
 Every mode has its own tutorial: press **Tutorial** in the bottom bar, or pick
 the Tutorial row on the home screen and choose a game (Left / Right, Enter).
 3Dc has seven lessons, Standard Chess nine (including castling, en passant,
-promotion and checkmate) and Star Trek 3D Chess seven (including sliding an
+promotion and checkmate) and Star Trek 3D Chess eight (including moving an
 attack board). Each lesson sets up a tiny position, tells you the goal, and
 takes back wrong moves so you can retry. Skip a lesson or leave at any time;
 Esc or New Game exits. Lessons live in `tutorial.py` under `src/chess3d/`,
@@ -160,29 +160,29 @@ poetry run python -m chess3d --mode startrek     # or CHESS3D_MODE=startrek
 ```
 
 The classic Franz Joseph *Star Fleet Technical Manual* board: three fixed 4x4 main
-levels plus four movable 2x2 attack boards (silver = White, violet = Black), 16
-orthodox pieces a side, in the same Promenade look (each level has its own inlay tint),
+boards (W, N, B) plus four movable 2x2 attack boards (silver = White, violet = Black),
+16 orthodox pieces a side, in the same Promenade look (each board has its own inlay tint),
 with click-to-move, undo, the CPU opponent (levels 1-8, side buttons) and the orbit
-camera (**R** resets). Rules: `src/chess3d/startrek/engine.py` (pure Python, tested in
-`tests/test_startrek_engine.py`).
+camera (**R** resets). Rules engine: `src/chess3d/startrek/engine.py` (pure Python,
+tested in `tests/test_startrek_engine.py`).
 
-Rule set: Franz Joseph's manual gives only the board, setup and a few lines of rules
-("moves as in conventional chess with tridimensional freedom"; attack boards slide to an
-adjacent pin position as a move); the fuller *Federation Standard* rules (Bartmess, 1976)
-are not freely readable, so ambiguities are settled as follows and documented in the
-engine docstring:
+Rule set: Jens Meder's [Tournament Rules for Three-Dimensional
+Chess](https://meder.spacechess.org/3dschach/chess3d.htm), a fan rule set (the show
+never defined one). In short:
 
-* Ranks 0-9 over the stack; L1 = ranks 1-4, L2 = 3-6, L3 = 5-8, so levels overlap in plan
-  view. Pieces move as in chess seen from above, and each step may land on the same level
-  or the one above/below, which lets a slide climb through the overlaps. Rooks/queens also
-  move straight up/down; the knight jumps its plan-view L.
-* Pawns: one step, diagonal captures, no en passant, no castling; promote on rank 8
-  (White) / rank 1 (Black) to queen, rook, bishop or knight. Check, checkmate, stalemate
-  as in chess; 100 half-moves without capture or pawn move is a draw.
-* Attack boards: three pin positions each; a board that is vacant or carries exactly one
-  of the mover's pieces slides to a neighbouring pin as a whole turn (gold/teal diamonds
-  beside the board). **Simplifications:** no rotation/"inverted" pins and no corner pins
-  of the upper levels; the computer opponent never moves attack boards.
+* Seen from above there are files z, a-e and ranks 0-9. W covers ranks 1-4, N 3-6 and
+  B 5-8 on files a-d; attack boards hang from pins at their corners (QL1-QL6, KL1-KL6).
+  King, queen and rooks start on the attack boards.
+* Pieces move as on a flat board and choose the level to land on. A piece on any level
+  blocks the line, and nothing moves straight up or down.
+* Castling, pawn double step, en passant, and promotion on a far rank that depends on
+  the file and on whether an attack board overhangs the corner.
+* An attack board holding at most one piece moves to an adjacent free pin as a whole
+  turn (click its diamond, then an outline). Only an empty board may move backward.
+* Checkmate, stalemate, threefold repetition, the fifty-move rule and king against king.
+
+The engine docstring records how the unclear points are read and which tournament
+articles (clock, arbiter, resignation, agreed draws) are not implemented.
 
 Entry point for the home screen: `chess3d.modes.startrek.launch_startrek(app=None,
 on_exit=None)` returns a handle with `stop()` that tears the whole mode down (contract in

@@ -104,7 +104,9 @@ def _ordered(game: Game, color: Color) -> list[tuple[Move, PieceType | None]]:
     return [(m, p) for _, m, p in moves]
 
 
-def _negamax(game, depth, alpha, beta, ply, color, deadline, evaluate_fn=None) -> float:
+def _negamax(
+    game, depth, alpha, beta, ply, color, deadline, evaluate_fn=None, ordered_fn=None
+) -> float:
     if time.monotonic() > deadline:
         raise _Timeout
     if game.state is GameState.DRAW:
@@ -114,11 +116,19 @@ def _negamax(game, depth, alpha, beta, ply, color, deadline, evaluate_fn=None) -
     if depth == 0:
         return (evaluate_fn or evaluate)(game, color)
     best = -_WIN
-    for move, promo in _ordered(game, color):
+    for move, promo in (ordered_fn or _ordered)(game, color):
         game.apply_move(move, promo)
         try:
             score = -_negamax(
-                game, depth - 1, -beta, -alpha, ply + 1, color.other, deadline, evaluate_fn
+                game,
+                depth - 1,
+                -beta,
+                -alpha,
+                ply + 1,
+                color.other,
+                deadline,
+                evaluate_fn,
+                ordered_fn,
             )
         finally:
             game.undo_move()
@@ -130,17 +140,18 @@ def _negamax(game, depth, alpha, beta, ply, color, deadline, evaluate_fn=None) -
 
 
 def choose_move(
-    game: Game, level: Level, seed: int | None = None, evaluate_fn=None
+    game: Game, level: Level, seed: int | None = None, evaluate_fn=None, ordered_fn=None
 ) -> Choice | None:
     """Pick a move for the side to move on ``game`` (which is left unchanged).
 
     ``game`` may be any engine with the :class:`Game` API; ``evaluate_fn(game, color)``
-    overrides the static evaluation (used by the Tri-D variant).
+    overrides the static evaluation and ``ordered_fn(game, color)`` the move list, as
+    ``(move, promotion)`` pairs (both used by the Tri-D variant).
     """
     rng = random.Random(seed)
     work = snapshot(game)
     color = work.to_move
-    moves = _ordered(work, color)
+    moves = (ordered_fn or _ordered)(work, color)
     if not moves:
         return None
 
@@ -149,7 +160,9 @@ def choose_move(
 
     if level.depth == 0:
         # Random, optionally biased toward captures.
-        captures = [m for m in moves if work.grid.get(m[0].to) is not None]
+        captures = [
+            m for m in moves if (victim := work.grid.get(m[0].to)) and victim.color is not color
+        ]
         pool = captures if captures and rng.random() < level.capture_bias else moves
         return result(*rng.choice(pool))
 
@@ -164,7 +177,15 @@ def choose_move(
                 work.apply_move(move, promo)
                 try:
                     s = -_negamax(
-                        work, depth - 1, -_WIN, -alpha, 1, color.other, deadline, evaluate_fn
+                        work,
+                        depth - 1,
+                        -_WIN,
+                        -alpha,
+                        1,
+                        color.other,
+                        deadline,
+                        evaluate_fn,
+                        ordered_fn,
                     )
                 finally:
                     work.undo_move()

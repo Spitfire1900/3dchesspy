@@ -1,29 +1,50 @@
-"""Tests for the Star Trek Tri-D chess rules engine."""
+"""Tests for the Star Trek Tri-D chess rules engine (Meder's tournament rules)."""
 
 import pytest
 
 from chess3d.engine import Color, GameState, MoveKind, PieceType
 from chess3d.startrek.engine import (
+    ATTACK_BOARDS,
+    PINS,
+    BoardMove,
     TriDGame,
+    adjacent_pins,
+    sq,
 )
 
 W, B = Color.WHITE, Color.BLACK
 T = PieceType
 
 
-def position(*pieces, to_move=W, pins=None) -> TriDGame:
-    """Kings far apart on attack boards unless the test supplies its own."""
+def position(*pieces, to_move=W, pins=None, kings=('b1W', 'b8B')) -> TriDGame:
+    """Pieces as (type, color, square name); a ``kings`` entry of None is omitted."""
     game = TriDGame()
-    game.setup(pieces, to_move, pins)
+    all_pieces = [(T.KING, c, s) for c, s in zip((W, B), kings, strict=True) if s]
+    game.setup([(t, c, sq(s)) for t, c, s in (*all_pieces, *pieces)], to_move, pins)
     return game
 
 
-def kings(wk=(1, 1, 0), bk=(3, 8, 3)):
-    return [(T.KING, W, wk), (T.KING, B, bk)]
+def at(game, name):
+    return game.grid.get(sq(name))
 
 
-def targets(game, pos):
-    return {m.to for m in game.legal_moves(game.grid[pos])}
+def targets(game, name):
+    return {m.to for m in game.legal_moves(at(game, name))}
+
+
+def squares(*names):
+    return {sq(n) for n in names}
+
+
+def play(game, frm, to, promotion=None):
+    move = game.find_move(at(game, frm), sq(to))
+    assert move is not None, f'{frm}-{to} is not legal'
+    game.apply_move(move, promotion)
+    return move
+
+
+def board_targets(game, board):
+    return {m.to for m in game.legal_board_moves() if m.board == board}
 
 
 # ------------------------------------------------------------------ setup
@@ -31,251 +52,299 @@ def targets(game, pos):
 
 def test_starting_position():
     game = TriDGame()
-    assert len(game.pieces) == 32
-    for color in (W, B):
-        mine = [p for p in game.pieces if p.color is color]
-        counts = {t: sum(p.type is t for p in mine) for t in T}
-        assert counts[T.PAWN] == 8 and counts[T.ROOK] == 2 and counts[T.KNIGHT] == 2
-        assert counts[T.BISHOP] == 2 and counts[T.QUEEN] == 1 and counts[T.KING] == 1
-    assert all(p.pos in game.squares for p in game.pieces)
-    assert game.kings[W].pos == (1, 1, 2) and game.kings[B].pos == (3, 8, 2)
+    assert len(game.pieces) == len(game.grid) == 32
+    expected = {
+        'z0QL1': T.ROOK, 'a0QL1': T.QUEEN, 'd0KL1': T.KING, 'e0KL1': T.ROOK,
+        'z1QL1': T.PAWN, 'a1QL1': T.PAWN, 'd1KL1': T.PAWN, 'e1KL1': T.PAWN,
+        'a1W': T.KNIGHT, 'b1W': T.BISHOP, 'c1W': T.BISHOP, 'd1W': T.KNIGHT,
+        'a2W': T.PAWN, 'b2W': T.PAWN, 'c2W': T.PAWN, 'd2W': T.PAWN,
+    }  # fmt: skip
+    for name, kind in expected.items():
+        assert (at(game, name).type, at(game, name).color) == (kind, W), name
+    assert at(game, 'd9KL6').type is T.KING and at(game, 'a9QL6').type is T.QUEEN
+    assert at(game, 'a8B').type is T.KNIGHT and at(game, 'a7B').type is T.PAWN
     assert game.to_move is W and not game.in_check
+
+
+def test_sample_game_from_the_rules():
+    """Meder's sample game; '4. ... a6S' is a typo on the page for a5N."""
+    game = TriDGame()
+    for frm, to in (
+        ('b2W', 'b4N'), ('b7B', 'b5B'),
+        ('c2W', 'c3W'), ('a7B', 'a6N'),
+        ('a1W', 'c2W'), ('c7B', 'c6B'),
+        ('a2W', 'a3N'), ('a8QL6', 'a6B'),
+        ('a1QL1', 'a3W'), ('b8B', 'd6N'),
+        ('b1W', 'a2W'), ('a8B', 'c7B'),
+        ('a0QL1', 'b1W'), ('a9QL6', 'b8B'),
+        ('d1W', 'b2W'), ('z9QL6', 'a9QL6'),
+        ('z0QL1', 'a0QL1'),
+    ):  # fmt: skip
+        play(game, frm, to)
+    castle = play(game, 'd9KL6', 'e9KL6')  # 9... 0-0
+    assert castle.kind is MoveKind.CASTLE
+    assert at(game, 'e9KL6').type is T.KING and at(game, 'd9KL6').type is T.ROOK
+    for frm, to in (
+        ('a0QL1', 'a1W'), ('d8B', 'b7B'),
+        ('c2W', 'd4W'), ('a6N', 'a5B'),
+        ('b2W', 'd3N'), ('d7B', 'd6B'),
+        ('d4W', 'c6B'), ('b8B', 'a8B'),
+        ('c6B', 'a5N'), ('b7B', 'a5N'),
+        ('b4N', 'a5N'), ('a5B', 'a4W'),
+        ('d3N', 'b4N'), ('a6B', 'a5B'),
+        ('b4N', 'd3N'),
+    ):  # fmt: skip
+        play(game, frm, to)
+    assert game.state is GameState.PLAYING
 
 
 # ------------------------------------------------------------------ pieces
 
 
-def test_pawn_forward_changes_level_in_overlap():
-    game = position(*kings(), (T.PAWN, W, (1, 2, 1)))
-    assert targets(game, (1, 2, 1)) == {(1, 3, 1), (2, 3, 1)}
+def test_rook_chooses_levels_but_never_moves_straight_up():
+    game = position((T.ROOK, W, 'a3W'), kings=('d1W', 'd8B'))
+    reach = targets(game, 'a3W')
+    assert squares('a4W', 'a4N', 'a5N', 'a5B', 'a8B', 'b3N', 'd3W') <= reach
+    assert sq('a3N') not in reach
 
 
-def test_pawn_single_step_only_and_captures():
-    game = position(
-        *kings(wk=(0, 0, 3)), (T.PAWN, W, (1, 1, 1)), (T.PAWN, B, (1, 2, 2)), (T.PAWN, B, (1, 2, 1))
-    )
-    assert targets(game, (1, 1, 1)) == {(1, 2, 2)}  # blocked ahead, may capture diagonally
+def test_a_piece_blocks_the_line_on_every_level():
+    game = position((T.ROOK, W, 'a2W'), (T.PAWN, B, 'a4N'), kings=('d1W', 'd8B'))
+    reach = targets(game, 'a2W')
+    assert squares('a3W', 'a3N', 'a4W', 'a4N') <= reach  # beside, below or capturing
+    assert not reach & squares('a5N', 'a5B', 'a6N')
 
 
-def test_pawn_promotion():
-    game = position(*kings(wk=(1, 1, 0), bk=(3, 5, 3)), (T.PAWN, W, (3, 7, 1)))
-    moves = game.legal_moves(game.grid[(3, 7, 1)])
-    assert all(m.kind is MoveKind.PROMOTION for m in moves)
-    move = next(m for m in moves if m.to == (3, 8, 1))
-    game.apply_move(move, T.QUEEN)
-    assert game.grid[(3, 8, 1)].type is T.QUEEN
+def test_bishop_and_knight():
+    game = position((T.BISHOP, W, 'a2W'), (T.KNIGHT, W, 'c2W'), (T.PAWN, W, 'c3W'))
+    assert squares('b3W', 'b3N', 'c4W', 'c4N', 'd5B') <= targets(game, 'a2W')
+    assert squares('a3W', 'a3N', 'b4N', 'd4W', 'e1KL1') - squares('e1KL1') <= targets(game, 'c2W')
+
+
+def test_attack_ignores_level_but_not_the_same_square():
+    game = position((T.ROOK, B, 'b4N'), kings=('b3W', 'd8B'))
+    assert game.in_check  # down the b-file, whatever the level
+    game = position((T.ROOK, B, 'b3N'), kings=('b3W', 'd8B'))
+    assert not game.in_check  # directly overhead is not a line of attack
+
+
+# ------------------------------------------------------------------ pawns
+
+
+def test_pawn_double_step_only_from_start():
+    game = TriDGame()
+    assert squares('b3W', 'b3N', 'b4W', 'b4N') == targets(game, 'b2W')
+    game = position((T.PAWN, W, 'b3W'))
+    assert squares('b4W', 'b4N') == targets(game, 'b3W')
+
+
+def test_en_passant_with_choice_of_level():
+    game = position((T.PAWN, B, 'c4W'), (T.PAWN, W, 'b2W'), kings=('d1W', 'd8B'))
+    play(game, 'b2W', 'b4N')
+    moves = [m for m in game.legal_moves(at(game, 'c4W')) if m.kind is MoveKind.EN_PASSANT]
+    assert {m.to for m in moves} == squares('b3W', 'b3N')
+    pawn = at(game, 'b4N')
+    game.apply_move(moves[0])
+    assert pawn.captured and at(game, 'b4N') is None
     game.undo_move()
-    assert game.grid[(3, 7, 1)].type is T.PAWN
+    assert at(game, 'b4N') is pawn and not pawn.captured
+    play(game, 'd8B', 'd7B')  # the chance lasts one move only
+    play(game, 'd1W', 'd2W')
+    assert all(m.kind is not MoveKind.EN_PASSANT for m in game.legal_moves(at(game, 'c4W')))
+
+
+def test_promotion_rank_depends_on_file_and_corner_boards():
+    # QL6 hangs over a8: file a promotes on rank 9; with it gone, on rank 8
+    game = position((T.PAWN, W, 'a7B'), kings=('d1W', 'c6B'))
+    assert game.find_move(at(game, 'a7B'), sq('a8B')).kind is MoveKind.NORMAL
+    game = position((T.PAWN, W, 'a7B'), kings=('d1W', 'c6B'), pins={'BQL': 'QL4'})
+    assert game.find_move(at(game, 'a7B'), sq('a8B')).kind is MoveKind.PROMOTION
+    game = position((T.PAWN, W, 'b7B'), kings=('d1W', 'd6B'))
+    move = play(game, 'b7B', 'b8B', T.QUEEN)
+    assert move.kind is MoveKind.PROMOTION and at(game, 'b8B').type is T.QUEEN
+    game.undo_move()
+    assert at(game, 'b7B').type is T.PAWN
+
+
+def test_waiting_pawn_promotes_when_the_corner_board_leaves():
+    game = position((T.PAWN, W, 'a8B'), kings=('d1W', 'd6B'), to_move=B)
+    move = next(m for m in game.legal_board_moves() if (m.frm, m.to) == ('QL6', 'QL5'))
+    assert [p.pos for p in game.promotions(move)] == [sq('a8B')]
     with pytest.raises(ValueError):
-        game.apply_move(move, T.KING)
-
-
-def test_black_promotes_on_rank_one():
-    game = position(*kings(wk=(1, 4, 0), bk=(3, 8, 3)), (T.PAWN, B, (1, 2, 3)), to_move=B)
-    move = game.find_move(game.grid[(1, 2, 3)], (1, 1, 3))
-    assert move is not None and move.kind is MoveKind.PROMOTION
-
-
-def test_rook_slides_and_levels():
-    game = position(*kings(wk=(1, 1, 3)), (T.ROOK, W, (1, 1, 0)))
-    reach = targets(game, (1, 1, 0))
-    assert {(1, 1, 1), (1, 1, 2)} <= reach and (1, 1, 3) not in reach  # own king blocks
-    assert {(1, 2, 0), (1, 3, 0), (1, 4, 0), (2, 3, 0), (2, 4, 0), (2, 5, 0), (2, 6, 0)} <= reach
-    assert (3, 5, 0) in reach  # L1 -> L2 -> L3 through the overlaps
-    assert (1, 2, 1) not in reach  # no diagonals
-
-
-def test_rook_vertical_through_stack():
-    game = position(*kings(), (T.ROOK, W, (1, 3, 1)))
-    assert {(2, 3, 1)} <= targets(game, (1, 3, 1))
-    game = position(*kings(), (T.ROOK, W, (1, 3, 1)), (T.PAWN, B, (2, 3, 1)))
-    assert (2, 3, 1) in targets(game, (1, 3, 1))  # capture upward
-
-
-def test_bishop_diagonals():
-    game = position(*kings(wk=(1, 1, 3)), (T.BISHOP, W, (1, 1, 0)))
-    reach = targets(game, (1, 1, 0))
-    assert {(1, 2, 1), (1, 3, 2), (1, 4, 3)} <= reach
-    assert (1, 1, 1) not in reach and (1, 2, 0) not in reach
-
-
-def test_bishop_changes_level():
-    game = position(*kings(wk=(1, 1, 3)), (T.BISHOP, W, (1, 2, 0)))
-    reach = targets(game, (1, 2, 0))
-    assert (2, 3, 1) in reach and (2, 4, 2) in reach and (2, 5, 3) in reach
-
-
-def test_queen_combines_rook_and_bishop():
-    game = position(*kings(wk=(1, 1, 3)), (T.QUEEN, W, (1, 2, 1)))
-    reach = targets(game, (1, 2, 1))
-    assert {(1, 2, 0), (1, 3, 1), (1, 3, 2), (1, 1, 0), (1, 1, 2)} <= reach
-    assert (1, 3, 0) in reach and (1, 4, 3) in reach
-
-
-def test_knight_l_shape():
-    game = position(*kings(wk=(1, 1, 3)), (T.KNIGHT, W, (1, 2, 1)))
-    reach = targets(game, (1, 2, 1))
-    assert {(1, 1, 3), (1, 3, 3), (1, 4, 0), (1, 4, 2)} - {(1, 1, 3)} <= reach
-    assert (1, 2, 3) not in reach and (1, 3, 1) not in reach
-    # at the overlap it may land on the neighbouring level too
-    game = position(*kings(wk=(1, 1, 3)), (T.KNIGHT, W, (1, 3, 1)))
-    assert {(1, 5 - 1, 3), (2, 4, 3), (2, 5, 0), (2, 5, 2)} <= targets(game, (1, 3, 1))
-
-
-def test_king_steps_including_vertical():
-    game = position(*kings(wk=(1, 3, 1)))
-    reach = targets(game, (1, 3, 1))
-    assert (2, 3, 1) in reach and (1, 4, 2) in reach and (2, 4, 0) in reach
-    assert (1, 3, 3) not in reach
-
-
-# ------------------------------------------------------------ check / mate
-
-
-def test_check_pins_and_must_resolve():
-    game = position(
-        (T.KING, W, (1, 1, 0)),
-        (T.ROOK, B, (1, 4, 0)),
-        (T.KING, B, (3, 8, 3)),
-        (T.BISHOP, W, (1, 2, 1)),
-        to_move=W,
-    )
-    assert game.in_check
-    # the bishop is the only other piece: it must block or capture on the a-file
-    for move in game.legal_moves(game.grid[(1, 2, 1)]):
-        assert move.to[2] == 0
-    for move in game.legal_moves(game.grid[(1, 1, 0)]):
-        assert move.to[2] != 0 or move.to == (1, 4, 0)
-
-
-def test_cannot_move_into_check():
-    game = position(*kings(wk=(1, 1, 0)), (T.ROOK, B, (1, 4, 1)))
-    reach = targets(game, (1, 1, 0))
-    assert (1, 1, 1) not in reach and (1, 2, 1) not in reach and (1, 1, 0) not in reach
-
-
-def test_checkmate_detected():
-    game = position(
-        (T.KING, W, (1, 1, 0)),
-        (T.KING, B, (4, 9, 0)),
-        (T.QUEEN, W, (3, 6, 1)),
-        (T.QUEEN, W, (3, 7, 2)),
-        (T.ROOK, W, (2, 5, 3)),
-    )
-    mates = []
-    for piece in list(game.pieces):
-        for move in game.legal_moves(piece):
-            game.apply_move(move, T.QUEEN)
-            if game.state is GameState.WHITE_WINS:
-                assert game.in_check and game.state_reason == 'checkmate'
-                assert all(not game.legal_moves(p) for p in game.pieces if p.color is B)
-                mates.append(move)
-            game.undo_move()
-            assert game.state is GameState.PLAYING
-    assert mates
-
-
-def test_stalemate_is_a_draw(monkeypatch):
-    # Real stalemates are rare in Tri-D (so many squares, and a lone king can slide its
-    # attack board), so exercise the verdict logic directly.
-    game = position(*kings(), (T.ROOK, W, (1, 1, 1)))
-    game.to_move = B
-    monkeypatch.setattr(game, '_has_any_legal_move', lambda color: False)
-    game._update_state()
-    assert game.state is GameState.DRAW and game.state_reason == 'stalemate'
-
-
-def test_fifty_move_draw():
-    game = position(*kings(wk=(1, 1, 3), bk=(3, 8, 3)), (T.ROOK, W, (1, 1, 0)))
-    white = [((1, 1, 0), (1, 1, 1)), ((1, 1, 1), (1, 1, 0))]
-    black = [((3, 8, 3), (3, 8, 2)), ((3, 8, 2), (3, 8, 3))]
-    for i in range(100):
-        assert game.state is GameState.PLAYING
-        frm, to = (white if game.to_move is W else black)[(i // 2) % 2]
-        game.apply_move(game.find_move(game.grid[frm], to))
-    assert game.state is GameState.DRAW and 'capture' in game.state_reason
+        game.apply_move(move)
+    game.apply_move(move, T.ROOK)
+    assert at(game, 'a8B').type is T.ROOK
     game.undo_move()
-    assert game.state is GameState.PLAYING
+    assert at(game, 'a8B').type is T.PAWN and game.pins['BQL'] == 'QL6'
+
+
+def test_board_move_may_not_promote_a_pawn_that_would_give_check():
+    # a knight on a8 would attack c7, so Black cannot take the board away
+    game = position((T.PAWN, W, 'a8B'), kings=('d1W', 'c7B'), to_move=B)
+    assert 'QL5' not in board_targets(game, 'BQL')
+
+
+def test_carried_pawn_loses_double_step_and_may_promote():
+    game = position((T.PAWN, W, 'a1QL1'), kings=('d2W', 'd8B'))
+    game.apply_move(BoardMove('WQL', 'QL1', 'QL3'))
+    assert at(game, 'a3QL3').has_moved
+    game = position((T.PAWN, W, 'z7QL4'), kings=('d2W', 'd8B'), pins={'WQL': 'QL4', 'BQL': 'QL2'})
+    move = next(m for m in game.legal_board_moves() if (m.frm, m.to) == ('QL4', 'QL6'))
+    game.apply_move(move, T.QUEEN)
+    assert at(game, 'z9QL6').type is T.QUEEN
+
+
+# --------------------------------------------------------------- castling
+
+
+def castling_position(*extra, **kwargs):
+    return position(
+        (T.ROOK, W, 'e0KL1'), (T.ROOK, W, 'z0QL1'), *extra, kings=('d0KL1', 'b8B'), **kwargs
+    )
+
+
+def castles(game):
+    return {m.to: m for m in game.legal_moves(game.kings[W]) if m.kind is MoveKind.CASTLE}
+
+
+def test_castling_both_sides():
+    game = castling_position()
+    assert set(castles(game)) == squares('e0KL1', 'a0QL1')
+    game.apply_move(castles(game)[sq('a0QL1')])
+    assert at(game, 'a0QL1').type is T.KING and at(game, 'd0KL1').type is T.ROOK
+    assert at(game, 'z0QL1') is None
+    game.undo_move()
+    assert at(game, 'd0KL1').type is T.KING and at(game, 'z0QL1').type is T.ROOK
+    assert set(castles(game)) == squares('e0KL1', 'a0QL1')
+
+
+def test_castling_blocked_attacked_or_first_move():
+    assert not castles(TriDGame())  # not as the first move
+    assert set(castles(castling_position((T.QUEEN, W, 'a0QL1')))) == squares('e0KL1')
+    assert not castles(castling_position((T.ROOK, B, 'd5B')))  # in check
+    assert set(castles(castling_position((T.ROOK, B, 'a5B')))) == squares('e0KL1')
+    game = position(kings=('d0KL1', 'b8B'))
+    game.apply_move(BoardMove('WKL', 'KL1', 'KL3'))
+    assert game.kings[W].has_moved  # a carried king has moved
 
 
 # ------------------------------------------------------------ attack boards
 
 
-def test_vacant_attack_board_slides_and_pieces_ride():
-    game = position(
-        *kings(wk=(1, 1, 0), bk=(3, 8, 3)),
-        (T.PAWN, W, (0, 1, 2)),
-        pins={'WQL': 0, 'WKL': 0, 'BQL': 0, 'BKL': 0},
-    )
-    moves = [m for m in game.legal_board_moves() if m.board == 'WKL']
-    assert [m.to_pin for m in moves] == [1]
-    game.apply_move(moves[0])
-    assert game.grid[(0, 3, 2)].type is T.PAWN  # the lone pawn rides along
-    assert (0, 3, 2) in game.squares and (0, 1, 2) not in game.squares
-    assert game.to_move is B
-    game.undo_move()
-    assert game.grid[(0, 1, 2)].type is T.PAWN and game.pins['WKL'] == 0
+def test_adjacent_pins_match_the_rules():
+    counts = {pin: len(adjacent_pins(pin)) for pin in PINS}
+    assert [counts[f'QL{n}'] for n in range(1, 7)] == [3, 4, 5, 5, 4, 3]
+    assert set(adjacent_pins('QL3')) == {'QL1', 'QL2', 'QL4', 'QL5', 'KL3'}
+    assert set(adjacent_pins('QL6')) == {'QL4', 'QL5', 'KL6'}
 
 
-def test_attack_board_with_enemy_piece_cannot_be_moved_by_other_side():
-    game = position(
-        *kings(),
-        (T.PAWN, B, (0, 1, 2)),
-        to_move=W,
-    )
-    assert all(m.board != 'WKL' for m in game.legal_board_moves())
-    game.to_move = B
-    assert any(m.board == 'WKL' for m in game.legal_board_moves())
+def test_empty_board_may_go_backward_only_its_owner_moves_it():
+    pins = {'WQL': 'QL3'}
+    assert board_targets(position(pins=pins), 'WQL') == {'QL1', 'QL2', 'QL4', 'QL5', 'KL3'}
+    assert not board_targets(position(pins=pins, to_move=B), 'WQL')
 
 
-def test_attack_board_with_two_pieces_is_fixed():
-    game = position(*kings(), (T.PAWN, W, (0, 1, 2)), (T.PAWN, W, (0, 0, 3)))
-    assert all(m.board != 'WKL' for m in game.legal_board_moves())
-
-
-def test_attack_board_pin_limits():
-    game = position(*kings(), pins={'WQL': 2})
-    boards = {(m.board, m.to_pin) for m in game.legal_board_moves()}
-    assert ('WQL', 1) in boards and ('WQL', 3) not in boards
-    assert ('BQL', 1) in boards and ('BQL', -1) not in boards
-
-
-def test_pieces_reach_through_moved_attack_board():
-    game = position(
-        *kings(wk=(1, 1, 0), bk=(3, 8, 3)),
-        (T.ROOK, W, (1, 2, 3)),
-        pins={'WKL': 1},
-    )
-    # attack board now at ranks 2-3 under L1: rook may step down onto it
-    assert (0, 2, 3) in targets(game, (1, 2, 3))
-    assert game.board_of((0, 2, 3)) == 'WKL'
+def test_occupied_board_moves_forward_or_sideways_for_its_rider():
+    game = position((T.PAWN, W, 'a2QL3'), pins={'WQL': 'QL3'})
+    assert board_targets(game, 'WQL') == {'QL2', 'QL4', 'QL5', 'KL3'}
+    game = position((T.PAWN, B, 'a2QL3'), pins={'WQL': 'QL3'}, to_move=B)
+    assert board_targets(game, 'WQL') == {'QL1', 'KL3'}  # forward for Black is downward
+    game.apply_move(BoardMove('WQL', 'QL3', 'KL3'))
+    assert at(game, 'e2KL3').type is T.PAWN and sq('a2QL3') not in game.squares
+    game = position((T.PAWN, W, 'a1QL1'), (T.PAWN, W, 'z1QL1'))
+    assert not board_targets(game, 'WQL')  # two riders hold a board in place
+    assert 'KL1' not in board_targets(position(), 'WQL')  # the other board is there
 
 
 def test_board_move_may_not_expose_king():
-    # the white king rides WQL alone; sliding it forward would put it beside the black rook
-    riders = kings(wk=(0, 1, 0))
-    assert any(m.board == 'WQL' for m in position(*riders).legal_board_moves())
-    game = position(*riders, (T.ROOK, B, (1, 3, 1)))
+    # carried from a1 to a3 the king would stand on the rook's rank
+    game = position((T.ROOK, B, 'd3N'), kings=('a1QL1', 'd8B'))
     assert not game.in_check
-    assert all(m.board != 'WQL' for m in game.legal_board_moves())
+    assert 'QL3' not in board_targets(game, 'WQL') and 'QL2' in board_targets(game, 'WQL')
 
 
-def test_undo_restores_everything():
+# ------------------------------------------------------------ results
+
+
+def test_checkmate_detected():
+    game = position((T.QUEEN, W, 'b5B'), (T.ROOK, W, 'e9KL6'), kings=('b6N', 'd8KL6'))
+    assert not game.in_check
+    play(game, 'b5B', 'e8KL6')
+    assert game.state is GameState.WHITE_WINS and game.state_reason == 'checkmate'
+    assert not game.legal_board_moves()
+    game.undo_move()
+    assert game.state is GameState.PLAYING
+
+
+def test_threefold_repetition():
     game = TriDGame()
-    before = {pos: id(p) for pos, p in game.grid.items()}
-    pawn = game.grid[(1, 2, 1)]
-    game.apply_move(game.find_move(pawn, (2, 3, 1)))
-    assert game.to_move is B and pawn.pos == (2, 3, 1)
-    assert game.undo_move()
-    assert {pos: id(p) for pos, p in game.grid.items()} == before
-    assert game.to_move is W and not pawn.has_moved
-    assert not game.undo_move()
+    cycle = (('a1W', 'b3W'), ('a8B', 'b6B'), ('b3W', 'a1W'), ('b6B', 'a8B'))
+    for frm, to in cycle * 2:
+        assert game.state is GameState.PLAYING
+        play(game, frm, to)
+    assert game.state is GameState.DRAW and 'repetition' in game.state_reason
+    game.undo_move()
+    assert game.state is GameState.PLAYING
 
 
-def test_ai_adapter_plays_legal_moves():
-    from chess3d.startrek.ai import LEVELS, choose_move
+def test_fifty_move_draw(monkeypatch):
+    game = position((T.ROOK, W, 'a1W'))
+    keys = iter(range(1000))
+    monkeypatch.setattr(game, '_position_key', lambda: next(keys))  # never repeats
+    cycle = (('a1W', 'a2W'), ('b8B', 'c8B'), ('a2W', 'a1W'), ('c8B', 'b8B'))
+    for frm, to in cycle * 25:
+        assert game.state is GameState.PLAYING
+        play(game, frm, to)
+    assert game.state is GameState.DRAW and 'capture' in game.state_reason
+
+
+def test_bare_kings_draw():
+    game = position((T.PAWN, B, 'b2W'), kings=('a2W', 'd8B'))
+    play(game, 'a2W', 'b2W')
+    assert game.state is GameState.DRAW and 'kings' in game.state_reason
+
+
+# ------------------------------------------------------------ undo / computer
+
+
+def test_random_games_stay_consistent_and_undo_completely():
+    import random
+
+    def snapshot(game):
+        return (
+            {pos: (id(p), p.type, p.has_moved) for pos, p in game.grid.items()},
+            dict(game.pins),
+            dict(game.turns),
+            game.to_move,
+            game.en_passant,
+        )
+
+    for seed in range(6):
+        rng = random.Random(seed)
+        game = TriDGame()
+        trail = []
+        while game.state is GameState.PLAYING and len(trail) < 80:
+            options = [m for p in game.pieces for m in game.legal_moves(p)]
+            options += game.legal_board_moves()
+            trail.append(snapshot(game))
+            game.apply_move(rng.choice(options), T.QUEEN)
+            assert set(game.grid) <= game.squares
+            assert all(game.grid[p.pos] is p for p in game.pieces if not p.captured)
+            assert len(set(game.pins.values())) == len(ATTACK_BOARDS)
+            assert not game.in_check_color(game.to_move.other)
+        while trail:
+            game.undo_move()
+            assert snapshot(game) == trail.pop()
+
+
+def test_ai_adapter_plays_legal_moves_including_boards():
+    from chess3d.startrek.ai import LEVELS, _ordered, choose_move
 
     game = TriDGame()
+    assert any(isinstance(m, BoardMove) for m, _ in _ordered(position(), W))
     for level in LEVELS[:5]:
-        frm, to, promo = choose_move(game, level, seed=3)
-        assert game.find_move(game.grid[frm], to) is not None
+        frm, to, _promo = choose_move(game, level, seed=3)
+        if isinstance(frm, str):
+            assert any((m.frm, m.to) == (frm, to) for m in game.legal_board_moves())
+        else:
+            assert game.find_move(game.grid[frm], to) is not None

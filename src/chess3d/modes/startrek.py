@@ -21,7 +21,7 @@ Entry-point contract (for the home screen and the CLI)
 * ``mode.run()`` starts the Ursina main loop (standalone use only).
 
 The rules live in :mod:`chess3d.startrek.engine` (pure Python, see its docstring
-for the rule set and simplifications); this module is the 3D front-end and
+for the rule set and how unclear points are read); this module is the 3D front-end and
 reuses the 3Dc front-end (:class:`chess3d.app.Chess3D`) for the HUD, input,
 highlights, undo and CPU plumbing.
 """
@@ -36,6 +36,7 @@ from pathlib import Path
 from time import monotonic
 
 from ursina import (
+    Button,
     Entity,
     Text,
     Vec2,
@@ -55,6 +56,7 @@ from ursina.shaders.unlit_shader import unlit_shader
 from chess3d import app as base
 from chess3d import display
 from chess3d.app import (
+    CAPTURE_MARKER,
     CHECK_SQUARE,
     FLOOR_Y,
     FRAME_EDGE_RGB,
@@ -70,7 +72,7 @@ from chess3d.app import (
     _asset,
     _glow,
 )
-from chess3d.engine import Color, GameState, Move
+from chess3d.engine import Color, GameState, Move, MoveKind, PieceType
 from chess3d.shaders import set_camera_position, studio_shader
 from chess3d.startrek.ai import choose_move as cpu_choose_move
 from chess3d.startrek.ai import snapshot as cpu_snapshot
@@ -80,19 +82,20 @@ from chess3d.startrek.engine import (
     PROMOTABLE,
     BoardMove,
     TriDGame,
+    pin_base,
 )
 from chess3d.startrek.guide import HELP_SECTIONS, PIECE_GUIDE, PIECE_ORDER
 from chess3d.startrek.tutorial import FINISHED, LESSONS
 
-GAP = 3.0  # vertical spacing between layers
-PIECE_SCALE = 0.85
+GAP = 2.3  # vertical spacing between layers (main boards are two apart)
+PIECE_SCALE = 0.8
 WINDOW_TITLE = 'PROMENADE // STAR TREK TRI-DIMENSIONAL CHESS'
 
-# Camera: a diagonal view of the five-layer tower, white's end toward the viewer.
-CAM_CENTER = Vec3(0.0, 5.6, 0.0)
-CAM_YAW = 215.0
-CAM_PITCH = 34.0
-CAM_DIST = 55.0
+# Camera: a diagonal view of the six-layer tower, white's end toward the viewer.
+CAM_CENTER = Vec3(0.0, 6.5, 0.0)
+CAM_YAW = 248.0
+CAM_PITCH = 22.0
+CAM_DIST = 47.0
 MIN_DIST, MAX_DIST = 30.0, 90.0
 PITCH_MIN, PITCH_MAX = 8.0, 70.0
 HORIZONTAL_FOV = 16.0
@@ -102,19 +105,18 @@ VERTICAL_FOV = 21.5
 # borrow the 3Dc crimson / teal / gold inlays, the attack boards are silver
 # (White) and violet (Black).
 BOARD_RGB: dict[str, tuple] = {
-    'L1': (FRAME_RGB[0], FRAME_EDGE_RGB[0]),
-    'L2': (FRAME_RGB[1], FRAME_EDGE_RGB[1]),
-    'L3': (FRAME_RGB[2], FRAME_EDGE_RGB[2]),
+    'W': (FRAME_RGB[0], FRAME_EDGE_RGB[0]),
+    'N': (FRAME_RGB[1], FRAME_EDGE_RGB[1]),
+    'B': (FRAME_RGB[2], FRAME_EDGE_RGB[2]),
     'WQL': ((200, 208, 232), (238, 242, 255)),
     'WKL': ((200, 208, 232), (238, 242, 255)),
     'BQL': ((128, 104, 226), (190, 172, 255)),
     'BKL': ((128, 104, 226), (190, 172, 255)),
 }
-BOARD_LABEL = {'L1': 'L1', 'L2': 'L2', 'L3': 'L3'}
 BOARD_ACCENT = {
-    'L1': color.rgb32(255, 150, 150),
-    'L2': color.rgb32(120, 235, 216),
-    'L3': color.rgb32(255, 210, 110),
+    'W': color.rgb32(255, 150, 150),
+    'N': color.rgb32(120, 235, 216),
+    'B': color.rgb32(255, 210, 110),
 }
 SQ_TINT = 0.30
 
@@ -123,10 +125,14 @@ def _tint(rgb, k=SQ_TINT):
     return color.rgb32(*(int(255 * (1 - k) + c * k) for c in rgb))
 
 
+def _center(base: tuple[int, int, int], size: int) -> Vec3:
+    """World centre of a board from its (layer, lowest rank, lowest file)."""
+    layer, rank0, file0 = base
+    return Vec3(file0 + (size - 1) / 2 - 2.5, layer * GAP, rank0 + (size - 1) / 2 - 4.5)
+
+
 def _world_center(game: TriDGame, name: str) -> Vec3:
-    layer, rank0, file0 = game.board_base(name)
-    size = 4 if name in MAIN_BOARDS else 2
-    return Vec3(file0 + (size - 1) / 2 - 1.5, layer * GAP, rank0 + (size - 1) / 2 - 4.5)
+    return _center(game.board_base(name), 4 if name in MAIN_BOARDS else 2)
 
 
 class _Driver(Entity):
@@ -146,7 +152,8 @@ class _Driver(Entity):
 class StarTrekChess(Chess3D):
     """Tri-D front-end: subclasses the 3Dc one, replacing geometry and HUD pieces."""
 
-    # the 3Dc light beams assume its level spacing, so that option is not offered here
+    # the 3Dc light beams assume its level spacing, so neither they nor the option exist here
+    BEAMS = False
     SETTINGS_ROWS = tuple(row for row in Chess3D.SETTINGS_ROWS if row[0] != 'guides')
 
     TITLE_TEXT = 'PROMENADE  //  DEEP SPACE 9  \u00b7  TRI-DIMENSIONAL CHESS'
@@ -170,6 +177,7 @@ class StarTrekChess(Chess3D):
         self.inspected = None
         self.selected_moves: dict[tuple, Move] = {}
         self.pending_promotion = None
+        self.board_choice: str | None = None  # attack board being moved
         self.cpu_level = None
         self.cpu_sides = (Color.BLACK,)
         self.tutorial = None
@@ -202,7 +210,7 @@ class StarTrekChess(Chess3D):
 
     def _world(self, pos) -> Vec3:
         layer, rank, file = pos
-        return Vec3(file - 1.5, layer * GAP, rank - 4.5)
+        return Vec3(file - 2.5, layer * GAP, rank - 4.5)
 
     def _make_piece_entity(self, piece):
         root = super()._make_piece_entity(piece)
@@ -261,10 +269,14 @@ class StarTrekChess(Chess3D):
             ]
             return made if count > 1 else made[0]
 
-        self.markers = pooled((0.98, 1, 0.98), MOVE_MARKER, 'marker_glow.png', 30, 96)
+        self.markers = pooled((0.98, 1, 0.98), MOVE_MARKER, 'marker_glow.png', 30, 128)
         self.select_marker = pooled((1.04, 1, 1.04), SELECT_HALO, 'marker_glow.png', 31)
         self.select_core = pooled((1.7, 1, 1.7), SELECT_CORE, 'glow.png', 29)
         self.guide_columns: list[Entity] = []
+        # outlines of the pins the chosen attack board may move to
+        self.pin_targets = pooled((2.2, 1, 2.2), LEVEL_MARKER, 'marker_glow.png', 32, 5)
+        for outline in self.pin_targets:
+            outline.board_move = None
 
     def _build_board(self, name: str) -> None:
         game = self.game
@@ -275,13 +287,14 @@ class StarTrekChess(Chess3D):
         holder = Entity(parent=self.boards, position=_world_center(game, name))
         self.board_holders[name] = holder
 
+        thick = 0.7 if name in MAIN_BOARDS else 0.22  # keep pieces below visible
         slab = Entity(
             parent=holder,
             model='cube',
             color=color.white,
             texture=_asset('slab_stone.png'),
-            scale=(slab_w, 0.7, slab_w),
-            position=(0, -0.55, 0),
+            scale=(slab_w, thick, slab_w),
+            position=(0, -0.2 - thick / 2, 0),
             shader=studio_shader,
         )
         slab.texture_scale = (1, 1)
@@ -338,7 +351,7 @@ class StarTrekChess(Chess3D):
         cells = []
         for index, pos in enumerate(game.board_squares(name)):
             lr, lf = divmod(index, size)
-            light = (lr + lf) % 2 == 0
+            light = (pos[1] + pos[2]) % 2 == 1  # same colour on every overlapping square
             tex = f'{"light" if light else "dark"}_{(pos[0] * 7 + lr * 13 + lf * 5) % 4}.png'
             square = Entity(
                 parent=holder,
@@ -359,8 +372,8 @@ class StarTrekChess(Chess3D):
             square.base_color = _tint(rgb)
             cells.append(square)
         self.board_cells[name] = cells
-        if name in MAIN_BOARDS:  # warm pool of board light on the deck under L1
-            if name == 'L1':
+        if name in MAIN_BOARDS:  # warm pool of board light on the deck under W
+            if name == 'W':
                 _glow(
                     Entity(
                         parent=self.boards,
@@ -379,19 +392,15 @@ class StarTrekChess(Chess3D):
         return part
 
     def _build_handles(self) -> None:
-        """Diamond handles beside each attack board: click to slide it along its pins."""
-        self.handles: dict[tuple[str, int], Entity] = {}
+        """A diamond beside each attack board: click it to see where it can go."""
+        self.handles: dict[str, Entity] = {}
         for name in ATTACK_BOARDS:
-            for rank_dir in (-1, 1):
-                rgb = LEVEL_MARKER if rank_dir > 0 else color.rgba32(70, 220, 200, 235)
-                diamond = self._brass(
-                    model='cube', scale=(0.55, 0.18, 0.55), rotation_y=45, position=(0, 0, 0)
-                )
-                diamond.collider = 'box'
-                diamond.color = color.rgba32(*(int(c * 255) for c in rgb))
-                diamond.board_move = None
-                diamond.enabled = False
-                self.handles[(name, rank_dir)] = diamond
+            diamond = self._brass(model='cube', scale=(0.6, 0.2, 0.6), rotation_y=45)
+            diamond.collider = 'box'
+            diamond.color = color.rgba32(*(int(c * 255) for c in LEVEL_MARKER))
+            diamond.board_name = name
+            diamond.enabled = False
+            self.handles[name] = diamond
 
     def _place_boards(self, animate: bool = True) -> None:
         """Move attack boards to their current pins and re-point square entities."""
@@ -408,25 +417,60 @@ class StarTrekChess(Chess3D):
                 entity.square = pos
                 self.squares[pos] = entity
 
+    def _computer_plays(self, side: Color) -> bool:
+        return bool(self.cpu_level) and self.tutorial is None and side in self.cpu_sides
+
     def _refresh_handles(self) -> None:
         game = self.game
-        human = self.tutorial is not None or not (self.cpu_level and game.to_move in self.cpu_sides)
-        human = human and not self._tut_wait
-        available: dict[tuple[str, int], BoardMove] = {}
-        if human and game.state is GameState.PLAYING and self.pending_promotion is None:
-            for move in game.legal_board_moves():
-                pins = ATTACK_BOARDS[move.board][2]
-                direction = 1 if pins[move.to_pin] > pins[move.frm_pin] else -1
-                available[(move.board, direction)] = move
-        for (name, direction), handle in self.handles.items():
-            move = available.get((name, direction))
-            handle.board_move = move
-            handle.enabled = move is not None
-            if move is None:
-                continue
+        available: set[str] = set()
+        if (
+            not self._computer_plays(game.to_move)
+            and not self._tut_wait
+            and self.pending_promotion is None
+        ):
+            available = {move.board for move in game.legal_board_moves()}
+        for name, handle in self.handles.items():
+            handle.enabled = name in available
             center = _world_center(game, name)
-            side = -1 if ATTACK_BOARDS[name][1] == 0 else 1
-            handle.position = Vec3(side * 2.75, center.y + 0.05, center.z + direction * 0.55)
+            side = -1 if game.pins[name].startswith('QL') else 1
+            handle.position = Vec3(side * 3.6, center.y + 0.45, center.z)
+
+    def _choose_board(self, name: str) -> None:
+        """Show the pins an attack board may move to (or hide them again)."""
+        again = self.board_choice == name
+        self._clear_selection()
+        if again:
+            self.sound.play('deselect')
+            return
+        self.board_choice = name
+        moves = [m for m in self.game.legal_board_moves() if m.board == name]
+        for outline, move in zip(self.pin_targets, moves, strict=False):
+            outline.board_move = move
+            outline.position = _center(pin_base(move.to), 2) + Vec3(0, 0.04, 0)
+            outline.enabled = True
+        self.handles[name].color = color.white
+        self.sound.play('select')
+        self.status_text.text = f'Move board {self.game.pins[name]}: pick an outline'
+
+    def _clear_selection(self) -> None:
+        super()._clear_selection()
+        if self.board_choice is not None:
+            self.handles[self.board_choice].color = color.rgba32(
+                *(int(c * 255) for c in LEVEL_MARKER)
+            )
+            self.board_choice = None
+            self.status_text.text = self._status_string()
+        for outline in self.pin_targets:
+            outline.enabled = False
+            outline.board_move = None
+
+    def _marker_color(self, piece, target):
+        move = self.selected_moves.get(target)
+        if move is not None and move.kind is MoveKind.CASTLE:
+            return LEVEL_MARKER  # the king-side target is your own rook
+        if move is not None and move.kind is MoveKind.EN_PASSANT:
+            return CAPTURE_MARKER
+        return super()._marker_color(piece, target)
 
     def _sync(self) -> None:
         self._place_boards()
@@ -505,13 +549,14 @@ class StarTrekChess(Chess3D):
         self.minimap_cells: dict[str, list[Entity]] = {}
         self.minimap_dots: dict[str, list[Entity]] = {}
         self.minimap_sel = Entity(parent=camera.ui, enabled=False)
+        self.pin_labels: dict[str, Text] = {}
         panel_w, panel_h, pitch = 0.29, 0.16, 0.18
         x_center = window.top_left.x + 0.03 + panel_w / 2
-        order = ('L3', 'L2', 'L1', 'ATTACK')
+        order = ('B', 'N', 'W', 'ATTACK')
         for i, name in enumerate(order):
             y_center = 0.27 - i * pitch
             border = (
-                color.rgb32(*FRAME_EDGE_RGB[int(name[1]) - 1])
+                color.rgb32(*BOARD_RGB[name][1])
                 if name in MAIN_BOARDS
                 else color.rgb32(210, 214, 240)
             )
@@ -541,7 +586,7 @@ class StarTrekChess(Chess3D):
                         cell_ent = Entity(
                             parent=panel,
                             model='quad',
-                            color=MINI_DARK if (lr + lf) % 2 else MINI_LIGHT,
+                            color=MINI_LIGHT if (lr + lf) % 2 else MINI_DARK,
                             scale=(cell - 0.002, cell - 0.002),
                             position=(gx, gy),
                             collider='box',
@@ -558,9 +603,9 @@ class StarTrekChess(Chess3D):
                         )
                         dots.append(dot)
                 if size == 2:
-                    Text(
+                    self.pin_labels[board] = Text(
                         parent=panel,
-                        text=board,
+                        text=self.game.pins[board],
                         origin=(0, 0),
                         position=(gx0 + cell, gy_top - 2 * cell - 0.02),
                         scale=0.62,
@@ -576,6 +621,9 @@ class StarTrekChess(Chess3D):
             king = game.kings[game.to_move]
             if not king.captured:
                 check_pos = king.pos
+        for name, label in self.pin_labels.items():
+            label.text = game.pins[name]
+            label.color = BOARD_ACCENT.get(name, TEXT_DIM)
         for name, cells in self.minimap_cells.items():
             positions = game.board_squares(name)
             for cell, dot, pos in zip(cells, self.minimap_dots[name], positions, strict=True):
@@ -605,21 +653,56 @@ class StarTrekChess(Chess3D):
     # -------------------------------------------------------------- play flow
 
     def _handle_click(self, hovered, through: bool = False) -> None:
-        move = getattr(hovered, 'board_move', None)
-        if move is not None:
-            if (
-                self.pending_promotion is None
-                and not self._modal_open()
-                and not self._cpu_busy
-                and not self._tut_wait
-                and hovered.enabled
-            ):
-                self._play_board_move(move)
+        if (
+            self.pending_promotion is not None
+            or self._modal_open()
+            or self._cpu_busy
+            or self._tut_wait
+        ):
             return
+        name = getattr(hovered, 'board_name', None)
+        if name is not None:
+            if hovered.enabled:
+                self._choose_board(name)
+            return
+        if self.board_choice is not None and not isinstance(hovered, Button):
+            outlines = {o.board_move.to: o for o in self.pin_targets if o.enabled}
+            pin = self._footprint_under_cursor({p: o.position for p, o in outlines.items()}, 1.1)
+            if pin is not None:
+                self._play_board_move(outlines[pin].board_move)
+                return
+            self._clear_selection()
+        # Castling king side targets your own rook, which would otherwise be selected.
+        if self.selected is not None and not isinstance(hovered, Button):
+            target = getattr(hovered, 'square', None) or self._target_under_cursor()
+            move = self.selected_moves.get(target)
+            piece = getattr(hovered, 'piece', None)
+            if move is None and piece is not None:
+                move = self.selected_moves.get(piece.pos)
+            if move is not None and move.kind is MoveKind.CASTLE:
+                self._play_move(move)
+                return
         super()._handle_click(hovered, through)
 
-    def _play_board_move(self, move: BoardMove) -> None:
-        self.game.apply_move(move)
+    def _play_move(self, move, promotion=None) -> None:
+        if isinstance(move, BoardMove):
+            self._play_board_move(move, promotion)
+        else:
+            super()._play_move(move, promotion)
+
+    def _play_board_move(self, move: BoardMove, promotion=None) -> None:
+        pawns = self.game.promotions(move)
+        if pawns and promotion is None:
+            if self._computer_plays(pawns[0].color):
+                promotion = PieceType.QUEEN
+            else:  # the pawn's owner chooses, whoever moved the board
+                self._clear_selection()
+                self.pending_promotion = move
+                self.promo_panel.enabled = True
+                self._refresh_handles()
+                self.sound.play('ui_click')
+                return
+        self.game.apply_move(move, promotion)
         self._sync()
         state = self.game.state
         if state is GameState.DRAW:
@@ -628,6 +711,8 @@ class StarTrekChess(Chess3D):
             event = 'win'
         elif self.game.in_check:
             event = 'check'
+        elif pawns:
+            event = 'promote'
         else:
             event = 'move_cross'
         self.sound.play(event)
@@ -645,6 +730,7 @@ class StarTrekChess(Chess3D):
         if (
             self.cpu_level is None
             or self.tutorial is not None
+            or self.pending_promotion is not None
             or self._cpu_busy
             or game.state is not GameState.PLAYING
             or game.to_move not in self.cpu_sides
@@ -664,6 +750,24 @@ class StarTrekChess(Chess3D):
             self._cpu_result.append((job, choice))
 
         threading.Thread(target=work, daemon=True).start()
+        self._sync()
+
+    def _cpu_poll(self) -> None:
+        """Attack-board replies name pins instead of squares."""
+        result = self._cpu_result[0] if self._cpu_result else None
+        if not result or not result[1] or not isinstance(result[1][0], str):
+            super()._cpu_poll()
+            return
+        if monotonic() - self._cpu_started < base.CPU_MIN_DELAY:
+            return
+        job, (frm, to, _promo) = self._cpu_result.pop(0)
+        if job != self._cpu_job:
+            return
+        self._cpu_busy = False
+        for move in self.game.legal_board_moves():
+            if (move.frm, move.to) == (frm, to):
+                self._play_board_move(move)
+                return
         self._sync()
 
     def _on_new_game(self) -> None:

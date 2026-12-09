@@ -37,6 +37,7 @@ from ursina.shaders.unlit_shader import unlit_shader
 
 from chess3d import modes as registry
 from chess3d.engine import Color, Game, PieceType
+from chess3d.startrek.engine import ATTACK_BOARDS, MAIN_BOARDS, TriDGame
 
 MIN_ASPECT = 1.5  # layout is designed for 3:2 and wider
 PV_W, PV_H = 1024, 512  # preview buffer; shown at a 2:1 viewport
@@ -184,7 +185,7 @@ class Preview:
         e = Entity(parent=parent, color=color.rgb32(*BRASS_RGB), texture=_white_texture(), **kw)
         return self._studio(e, 70.0, 0.9, 0.55, 1.0, 1.0)
 
-    def _board(self, parent, cells, center, rgb, edge_rgb, dark=False):
+    def _board(self, parent, cells, center, rgb, edge_rgb, dark=False, thick=0.8):
         """Stone slab, checker top, brass rails and a glowing inlay line."""
         from chess3d.app import _asset as game_asset
         from chess3d.app import _glow
@@ -192,7 +193,7 @@ class Preview:
         cx, cy, cz = center
         slab_edge = cells + 0.4
         slab = Entity(parent=parent, model='cube', texture=game_asset('slab_stone.png'),
-                      scale=(slab_edge, 0.8, slab_edge), position=(cx, cy - 0.6, cz))  # fmt: skip
+                      scale=(slab_edge, thick, slab_edge), position=(cx, cy - 0.2 - thick / 2, cz))  # fmt: skip
         slab.texture_scale = (2, 1)
         self._studio(slab, 40.0, 0.25, 0.12)
         top = Entity(parent=parent, model='plane', texture=_board_texture(cells),
@@ -270,21 +271,26 @@ class Preview:
                 if lv == 1:
                     self._piece(stage, p.type, p.color, f - 3.5, 0, r - 3.5)
             self._backdrop(stage, (44, 190, 176), 20)
-        else:  # startrek: three 4x4 tiers, four 2x2 attack boards
-            gap = 5.0
-            for lv in range(3):
-                y = lv * gap
-                self._board(stage, 4, (0, y, 0), FRAME_RGB[2 - lv], FRAME_EDGE_RGB[2 - lv])
-            for _i, (ax, az, ay) in enumerate(((-4.4, -4.4, 2.5), (4.4, -4.4, 2.5),
-                                              (-4.4, 4.4, 7.5), (4.4, 4.4, 7.5))):  # fmt: skip
-                self._board(stage, 2, (ax, ay, az), (214, 52, 66), (255, 140, 140))
-            kinds = (PieceType.ROOK, PieceType.KNIGHT, PieceType.BISHOP, PieceType.QUEEN)
-            for lv in range(3):
-                for i, k in enumerate(kinds):
-                    self._piece(stage, k, Color.WHITE if lv != 1 else Color.BLACK,
-                                i - 1.5, lv * gap, -1.5 + (lv % 2) * 3, scale=1.1)  # fmt: skip
+        else:  # startrek: the opening position, three 4x4 tiers and four 2x2 attack boards
+            gap = 2.5
+            g = TriDGame()
+
+            def at(rank, file, layer):
+                return file - 2.5, layer * gap, rank - 4.5
+
+            for name in (*MAIN_BOARDS, *ATTACK_BOARDS):
+                size = 4 if name in MAIN_BOARDS else 2
+                layer, rank, file = g.board_base(name)
+                frame = (FRAME_RGB[2 - layer // 2], FRAME_EDGE_RGB[2 - layer // 2])
+                if name not in MAIN_BOARDS:
+                    frame = ((214, 52, 66), (255, 140, 140))
+                center = at(rank + size / 2 - 0.5, file + size / 2 - 0.5, layer)
+                self._board(stage, size, center, *frame, thick=0.8 if size == 4 else 0.25)
+            for p in g.pieces:
+                layer, rank, file = p.pos
+                self._piece(stage, p.type, p.color, *at(rank, file, layer))
             self._backdrop(stage, (214, 52, 66), 30)
-            stage.y = -4.0  # centre the 0-10 high stack on the camera target
+            stage.y = -6.0  # centre the 0-12.5 high stack on the camera target
         return stage
 
     def show(self, mode_id: str) -> None:

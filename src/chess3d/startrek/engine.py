@@ -6,82 +6,58 @@ No UI dependencies.  The API intentionally mirrors :class:`chess3d.engine.Game`
 ``Color`` and ``GameState`` types, so the same click-to-move front-end and the
 same alpha-beta searcher can drive both games.
 
-Rule set chosen
-===============
+Rule set: Jens Meder's *Tournament Rules for Three-Dimensional Chess*
+(https://meder.spacechess.org/3dschach/chess3d.htm).  Article numbers below
+refer to it.
 
-Franz Joseph's *Star Fleet Technical Manual* (1975) drew the board and the
-starting positions but left the rules vague ("each piece moves exactly the same
-as in conventional chess except that such moves have tridimensional freedom to
-the extent of available consecutive squares").  The fullest published rules are
-the *Federation Standard Tri-D Chess Rules* (Andrew Bartmess, 1976), which this
-module follows in spirit; the booklet itself is not reproduced anywhere free, so
-the places where it (or the Charles Roth summary) is ambiguous are settled below
-and every such choice is listed under *Simplifications*.
-
-Geometry
---------
-
-* Seven boards: three fixed **main levels** (L1, L2, L3), each 4x4 (files a-d),
-  and four movable 2x2 **attack boards** (WQL, WKL for White; BQL, BKL for
-  Black; "Q" boards cover files a-b, "K" boards files c-d).
-* Ranks are numbered 0-9 over the whole stack.  Main levels overlap in plan
-  view: L1 holds ranks 1-4, L2 ranks 3-6, L3 ranks 5-8.  White's attack boards
-  start under the stack on ranks 0-1, Black's on top of it on ranks 8-9.
-* A square is ``(layer, rank, file)``; layers are 0 (White attack boards),
-  1, 2, 3 (L1-L3) and 4 (Black attack boards).  Squares are *adjacent* when
-  they are neighbours in plan view (rank/file differ by at most one) **and**
-  their layers differ by at most one, or when they are stacked in the same
-  rank/file cell on consecutive layers.
-
-Moves
------
-
-* Every piece moves as in orthodox chess seen from above, with "tridimensional
-  freedom": each step of a slide may land on any existing square on the same
-  layer or the layer above/below, so overlapping ranks let pieces change level
-  along the way.  Sliding pieces are blocked by the first piece they meet.
-  The rook and queen (and king, one step) can also move straight up/down
-  through stacked squares.  The knight jumps its plan-view L and may land on any
-  layer within one of its own.
-* Pawns advance one square forward (never two), capture one square diagonally
-  forward, both to any layer within one of their own.  No en passant, no
-  castling (Standard Rules).
-* A pawn reaching rank 8 (White) or rank 1 (Black) promotes to a queen, rook,
-  bishop or knight.
-* Check, checkmate and stalemate as in orthodox chess.  A hundred half-moves
-  without a capture or a pawn move is drawn (so computer-vs-computer ends).
-
-Attack boards
--------------
-
-Franz Joseph: attack boards "may be moved to one adjacent pin position at a
-time, provided they are either vacant or occupied by only one of the player's
-pawns, and such action constitutes a move in regular turn".  Here each attack
-board has three pin positions along its file pair (White's: ranks 0-1, 2-3, 4-5
-at layer 0; Black's: ranks 8-9, 6-7, 4-5 at layer 4) and moves to a neighbouring
-pin as the player's whole turn.  A board may be moved by a player when it is
-vacant, or when it carries exactly one piece and that piece is the mover's
-(this follows the Standard Rules in letting any single piece ride along; the
-manual names only pawns).  A board carrying two or more pieces cannot be moved.
-Moving a board may not leave the mover's king in check.
-
-Simplifications (documented deviations)
----------------------------------------
-
-* Only the forward/backward pin slide of attack boards is modelled: three pins
-  per board instead of every corner pin of every level, and no board rotation or
-  "inverted" pin positions (the physical inverted pins just flip the board).
-* Promotion is limited to queen/rook/bishop/knight; no promotion-only-to-
-  captured-pieces restriction.
-* The computer opponent only moves pieces; it never relocates an attack board
-  (humans can).
-
-Starting position
+Geometry (Art. 2)
 -----------------
 
-White: WQL a0 rook, b0 knight, a1/b1 pawns; WKL c0 knight, d0 rook, c1/d1
-pawns; L1 rank 1 bishop-queen-king-bishop on a-d, rank 2 four pawns.  Black
-mirrors it on ranks 9/8 and L3 ranks 8/7 (queen on b, king on c).  L2 is empty.
+* Seen from above there are six files (z, a, b, c, d, e) and ten ranks (0-9).
+* Three fixed 4x4 main boards, files a-d: **W** (ranks 1-4), **N** (3-6) and
+  **B** (5-8).
+* Four movable 2x2 attack boards.  Each hangs on a **pin** at a corner of a main
+  board: ``QL1``-``QL6`` on the z/a side, ``KL1``-``KL6`` on the d/e side.  Pins
+  1 and 2 are the near and far corners of W, 3 and 4 of N, 5 and 6 of B.  A
+  board covers the corner square and the three squares diagonally outward of it.
+* A square is ``(layer, rank, file)`` with file 0 = z ... 5 = e.  Layers are the
+  height: 0 = W, 1 = attack boards on W, 2 = N, 3 = on N, 4 = B, 5 = on B.
+  :func:`sq` converts notation such as ``'a1W'`` or ``'z0QL1'``.
+
+Moves (Art. 3)
+--------------
+
+* Pieces move as on a flat board seen from above and choose which level to land
+  on.  A piece on any level blocks the line at every level.  No move may stay on
+  the same file and rank, or end where there is no board.
+* Pawns: one step, or two on their first move; diagonal captures; en passant.
+  The furthest rank is 8 (White) / 1 (Black) on files b-c, 9 / 0 on files z and
+  e, and on files a and d it is 9 / 0 while an attack board overhangs that far
+  corner and 8 / 1 otherwise.  A pawn left waiting on that corner promotes when
+  the board leaves.
+* Castling with a rook on the same rank: kingside the two exchange places,
+  queenside the king goes beside the rook and the rook to the king's square.
+* An attack board holding at most one piece may move, as a whole turn, to a free
+  adjacent pin.  Whoever's piece is on it controls it; an empty board belongs to
+  its original owner.  Only an empty board may move backward.
+
+How this engine reads the unclear points
+----------------------------------------
+
+* "Adjacent pin" (3.6) is the same side with a pin number 1 or 2 away, or the
+  same number on the other side.  This yields the 3 / 4 / 5 neighbours the
+  article counts.  Forward and backward are judged by rank, so QL3 to QL2 is
+  forward for White.
+* A board keeps its orientation, so a carried piece keeps its place on it.
+* A king or rook carried by a board has moved (no castling), as the article says
+  for a carried pawn's double step.  A carried pawn that arrives on the furthest
+  rank promotes.
+* "Castling is illegal as first move" (3.5): not on your first turn.
+* A board move that would promote the opponent's waiting pawn is illegal if a
+  new queen or knight there would leave the mover in check.
+* Draw claims are applied automatically (threefold repetition, fifty moves).
+  The only dead position detected is king against king.  Clock, arbiter,
+  resignation and agreed-draw articles are not implemented.
 """
 
 from __future__ import annotations
@@ -90,20 +66,66 @@ from dataclasses import dataclass
 
 from chess3d.engine import Color, GameState, Move, MoveKind, Piece, PieceType, Pos
 
-FILES = 4
-LAYERS = 5
+FILE_NAMES = 'zabcde'
 MAX_RANK = 9
+MAX_FILE = 5
 QUIET_LIMIT = 100  # half-moves without capture/pawn move before a draw
 
-#: Main levels: name -> (layer, lowest rank).
-MAIN_BOARDS = {'L1': (1, 1), 'L2': (2, 3), 'L3': (3, 5)}
-#: Attack boards: name -> (owner, lowest file, pin base ranks, layer).
+#: Main boards: name -> (layer, lowest rank).  All cover files a-d (1-4).
+MAIN_BOARDS = {'W': (0, 1), 'N': (2, 3), 'B': (4, 5)}
+#: Attack boards: name -> (original owner, starting pin).
 ATTACK_BOARDS = {
-    'WQL': (Color.WHITE, 0, (0, 2, 4), 0),
-    'WKL': (Color.WHITE, 2, (0, 2, 4), 0),
-    'BQL': (Color.BLACK, 0, (8, 6, 4), 4),
-    'BKL': (Color.BLACK, 2, (8, 6, 4), 4),
+    'WQL': (Color.WHITE, 'QL1'),
+    'WKL': (Color.WHITE, 'KL1'),
+    'BQL': (Color.BLACK, 'QL6'),
+    'BKL': (Color.BLACK, 'KL6'),
 }
+#: Pin number -> (layer of the attack board, rank of the main-board corner).
+_PIN_LEVEL = {1: (1, 1), 2: (1, 4), 3: (3, 3), 4: (3, 6), 5: (5, 5), 6: (5, 8)}
+PINS = tuple(f'{side}{n}' for side in ('QL', 'KL') for n in _PIN_LEVEL)
+
+
+def pin_base(pin: str) -> tuple[int, int, int]:
+    """(layer, lowest rank, lowest file) of an attack board hanging on ``pin``."""
+    number = int(pin[2])
+    layer, corner = _PIN_LEVEL[number]
+    # Odd pins are near corners (the board sticks out toward White), even pins far ones.
+    return layer, corner - 1 if number % 2 else corner, 0 if pin[0] == 'Q' else 4
+
+
+def _block(base: tuple[int, int, int], size: int) -> tuple[Pos, ...]:
+    layer, rank0, file0 = base
+    return tuple((layer, rank0 + r, file0 + f) for r in range(size) for f in range(size))
+
+
+_PIN_SQUARES = {pin: _block(pin_base(pin), 2) for pin in PINS}
+_MAIN_SQUARES = {name: _block((z, r, 1), 4) for name, (z, r) in MAIN_BOARDS.items()}
+
+
+def sq(name: str) -> Pos:
+    """``'a1W'`` / ``'z0QL1'`` -> ``(layer, rank, file)``."""
+    file, rank, level = FILE_NAMES.index(name[0]), int(name[1]), name[2:]
+    if level in MAIN_BOARDS:
+        pos = (MAIN_BOARDS[level][0], rank, file)
+        valid = pos in _MAIN_SQUARES[level]
+    else:
+        pos = (pin_base(level)[0], rank, file)
+        valid = pos in _PIN_SQUARES[level]
+    if not valid:
+        raise ValueError(f'no such square: {name}')
+    return pos
+
+
+def pawn_direction(color: Color) -> int:
+    return 1 if color is Color.WHITE else -1
+
+
+def adjacent_pins(pin: str) -> list[str]:
+    side, number = pin[:2], int(pin[2])
+    other = 'KL' if side == 'QL' else 'QL'
+    near = [f'{side}{n}' for n in _PIN_LEVEL if 0 < abs(n - number) <= 2]
+    return [*near, f'{other}{number}']
+
 
 PROMOTABLE = (PieceType.QUEEN, PieceType.ROOK, PieceType.BISHOP, PieceType.KNIGHT)
 
@@ -111,30 +133,46 @@ _ORTHO = ((1, 0), (-1, 0), (0, 1), (0, -1))
 _DIAG = ((1, 1), (1, -1), (-1, 1), (-1, -1))
 _KNIGHT = ((1, 2), (2, 1), (-1, 2), (-2, 1), (1, -2), (2, -1), (-1, -2), (-2, -1))
 
-_BACK = (PieceType.BISHOP, PieceType.QUEEN, PieceType.KING, PieceType.BISHOP)
+
+def _start_position():
+    T = PieceType
+    for color, back, second, pawns, main_layer, attack_layer in (
+        (Color.WHITE, 0, 1, 2, 0, 1),
+        (Color.BLACK, 9, 8, 7, 4, 5),
+    ):
+        for file, kind in ((0, T.ROOK), (1, T.QUEEN), (4, T.KING), (5, T.ROOK)):
+            yield kind, color, (attack_layer, back, file)
+            yield T.PAWN, color, (attack_layer, second, file)
+        for file, kind in enumerate((T.KNIGHT, T.BISHOP, T.BISHOP, T.KNIGHT), start=1):
+            yield kind, color, (main_layer, second, file)
+            yield T.PAWN, color, (main_layer, pawns, file)
 
 
-def promotion_rank(color: Color) -> int:
-    return 8 if color is Color.WHITE else 1
+START_POSITION = tuple(_start_position())
+_HOME = frozenset(START_POSITION)
 
 
 @dataclass(slots=True)
 class BoardMove:
-    """Sliding an attack board to a neighbouring pin position."""
+    """Moving an attack board to another pin.  Pins are unique, so ``frm`` and
+    ``to`` identify the move (the computer opponent relies on that)."""
 
     board: str
-    frm_pin: int
-    to_pin: int
+    frm: str
+    to: str
+    kind = MoveKind.NORMAL
 
 
 @dataclass(slots=True)
 class _Record:
     move: Move | BoardMove
+    to_move: Color
+    en_passant: tuple | None
     captured: Piece | None
-    was_moved: bool
-    promoted: bool
-    to_move_before: Color
-    quiet: bool
+    moved_flags: list[tuple[Piece, bool]]
+    carried: list[tuple[Piece, Pos]]
+    promoted: list[Piece]
+    quiet: bool = True
 
 
 class TriDGame:
@@ -146,42 +184,40 @@ class TriDGame:
     # ------------------------------------------------------------------ setup
 
     def reset(self) -> None:
-        self.pins: dict[str, int] = dict.fromkeys(ATTACK_BOARDS, 0)
+        self._clear({name: start for name, (_owner, start) in ATTACK_BOARDS.items()})
+        for type_, color, pos in START_POSITION:
+            self._add(type_, color, pos)
+        self._positions = [self._position_key()]
+
+    def setup(self, pieces, to_move: Color = Color.WHITE, pins: dict[str, str] | None = None):
+        """Replace the position with ``pieces`` ((type, color, pos) triples).
+
+        It is treated as mid-game: a piece off its starting square has moved."""
+        start = {name: pin for name, (_owner, pin) in ATTACK_BOARDS.items()}
+        self._clear(start | (pins or {}))
+        self.turns = {Color.WHITE: 1, Color.BLACK: 1}
+        for type_, color, pos in pieces:
+            if pos not in self.squares:
+                raise ValueError(f'no board at {pos}')
+            self._add(type_, color, pos).has_moved = (type_, color, pos) not in _HOME
+        self.to_move = to_move
+        self.in_check = self.in_check_color(to_move)
+        self._positions = [self._position_key()]
+
+    def _clear(self, pins: dict[str, str]) -> None:
+        self.pins = pins
         self._refresh_squares()
         self.grid: dict[Pos, Piece] = {}
         self.pieces: list[Piece] = []
         self.kings: dict[Color, Piece] = {}
         self.history: list[_Record] = []
+        self.turns = {Color.WHITE: 0, Color.BLACK: 0}
+        #: ((rank, file) crossed, pawn) right after a double step.
+        self.en_passant: tuple | None = None
         self.to_move = Color.WHITE
         self.state = GameState.PLAYING
         self.state_reason = ''
         self.in_check = False
-        T = PieceType
-        for color, rook_n in ((Color.WHITE, 0), (Color.BLACK, 9)):
-            first_pawn = 1 if color is Color.WHITE else 8
-            for f, kind in ((0, T.ROOK), (1, T.KNIGHT), (2, T.KNIGHT), (3, T.ROOK)):
-                self._add(kind, color, (0 if color is Color.WHITE else 4, rook_n, f))
-                self._add(T.PAWN, color, (0 if color is Color.WHITE else 4, first_pawn, f))
-            back = 1 if color is Color.WHITE else 8
-            layer = 1 if color is Color.WHITE else 3
-            pawn_rank = 2 if color is Color.WHITE else 7
-            for f, kind in enumerate(_BACK):
-                self._add(kind, color, (layer, back, f))
-                self._add(T.PAWN, color, (layer, pawn_rank, f))
-
-    def setup(self, pieces, to_move: Color = Color.WHITE, pins: dict[str, int] | None = None):
-        """Replace the position with ``pieces`` ((type, color, pos) triples)."""
-        self.reset()
-        self.grid.clear()
-        self.pieces.clear()
-        self.kings.clear()
-        if pins:
-            self.pins.update(pins)
-            self._refresh_squares()
-        for type_, color, pos in pieces:
-            self._add(type_, color, pos)
-        self.to_move = to_move
-        self.in_check = self.in_check_color(to_move)
 
     def _add(self, type_: PieceType, color: Color, pos: Pos) -> Piece:
         piece = Piece(type_, color, pos)
@@ -197,27 +233,38 @@ class TriDGame:
         """(layer, lowest rank, lowest file) of a main or attack board right now."""
         if name in MAIN_BOARDS:
             layer, rank = MAIN_BOARDS[name]
-            return layer, rank, 0
-        _owner, file0, pins, layer = ATTACK_BOARDS[name]
-        return layer, pins[self.pins[name]], file0
+            return layer, rank, 1
+        return pin_base(self.pins[name])
 
-    def board_squares(self, name: str) -> list[Pos]:
+    def board_squares(self, name: str) -> tuple[Pos, ...]:
         """Squares of a board in local order (rank-major)."""
-        layer, rank0, file0 = self.board_base(name)
-        size = 4 if name in MAIN_BOARDS else 2
-        return [(layer, rank0 + r, file0 + f) for r in range(size) for f in range(size)]
+        if name in MAIN_BOARDS:
+            return _MAIN_SQUARES[name]
+        return _PIN_SQUARES[self.pins[name]]
 
     def _refresh_squares(self) -> None:
         squares: set[Pos] = set()
         for name in (*MAIN_BOARDS, *ATTACK_BOARDS):
             squares.update(self.board_squares(name))
         self.squares = squares
+        #: (rank, file) -> the squares stacked there.
+        self.columns: dict[tuple[int, int], list[Pos]] = {}
+        for pos in sorted(squares):
+            self.columns.setdefault((pos[1], pos[2]), []).append(pos)
 
     def board_of(self, pos: Pos) -> str | None:
         for name in (*MAIN_BOARDS, *ATTACK_BOARDS):
             if pos in self.board_squares(name):
                 return name
         return None
+
+    def riders(self, name: str) -> list[Piece]:
+        return [self.grid[s] for s in self.board_squares(name) if s in self.grid]
+
+    def controller(self, name: str) -> Color:
+        """Who may move an attack board that holds at most one piece."""
+        riders = self.riders(name)
+        return riders[0].color if riders else ATTACK_BOARDS[name][0]
 
     # ------------------------------------------------------------- public API
 
@@ -235,29 +282,42 @@ class TriDGame:
         return None
 
     def legal_board_moves(self) -> list[BoardMove]:
-        """Attack-board slides the side to move may make."""
+        """Attack-board moves the side to move may make."""
         if self.state is not GameState.PLAYING:
             return []
         return [m for m in self._pseudo_board_moves(self.to_move) if self._is_legal(m)]
 
+    def promotions(self, move: BoardMove) -> list[Piece]:
+        """Pawns that this board move promotes (their owner picks the piece)."""
+        record = self._do_apply(move)
+        pawns = self._due_promotions(record)
+        self._do_undo(record)
+        return pawns
+
     def apply_move(self, move: Move | BoardMove, promotion: PieceType | None = None) -> None:
         if self.state is not GameState.PLAYING:
             raise RuntimeError('game is over')
-        if isinstance(move, Move) and move.kind is MoveKind.PROMOTION:
-            if promotion not in PROMOTABLE:
-                raise ValueError(f'invalid promotion: {promotion!r}')
-        record = self._do_apply(move, promotion)
-        record.to_move_before = self.to_move
+        if isinstance(move, BoardMove):
+            needed = bool(self.promotions(move))
+        else:
+            needed = move.kind is MoveKind.PROMOTION
+        if needed and promotion not in PROMOTABLE:
+            raise ValueError(f'invalid promotion: {promotion!r}')
+        record = self._do_apply(move, promotion if needed else None)
         self.history.append(record)
+        self.turns[self.to_move] += 1
         self.to_move = self.to_move.other
+        self._positions.append(self._position_key())
         self._update_state()
 
     def undo_move(self) -> bool:
         if not self.history:
             return False
         record = self.history.pop()
+        self._positions.pop()
         self._do_undo(record)
-        self.to_move = record.to_move_before
+        self.to_move = record.to_move
+        self.turns[self.to_move] -= 1
         self.state = GameState.PLAYING
         self.state_reason = ''
         self.in_check = self.in_check_color(self.to_move)
@@ -271,133 +331,182 @@ class TriDGame:
 
     # ------------------------------------------------------------ generation
 
-    def _step(self, pos: Pos, dr: int, df: int) -> list[Pos]:
-        layer, rank, file = pos
-        r, f = rank + dr, file + df
-        return [(z, r, f) for z in (layer, layer + 1, layer - 1) if (z, r, f) in self.squares]
+    def _column(self, rank: int, file: int):
+        return self.columns.get((rank, file), ())
 
-    def _slide(self, piece: Piece, dr: int, df: int, out: set[Pos]) -> None:
-        frontier = {piece.pos}
-        seen = set()
-        while frontier:
-            nxt = set()
-            for pos in frontier:
-                for q in self._step(pos, dr, df):
-                    if q in seen:
-                        continue
-                    seen.add(q)
-                    occ = self.grid.get(q)
-                    if occ is None:
-                        out.add(q)
-                        nxt.add(q)
-                    elif occ.color is not piece.color:
-                        out.add(q)
-            frontier = nxt
+    def _occupants(self, rank: int, file: int) -> list[Piece]:
+        return [self.grid[s] for s in self._column(rank, file) if s in self.grid]
 
-    def _vertical(self, piece: Piece, out: set[Pos], limit: int = 99) -> None:
-        layer, rank, file = piece.pos
-        for sz in (1, -1):
-            z = layer
-            for _ in range(limit):
-                z += sz
-                q = (z, rank, file)
-                if q not in self.squares:
-                    break
-                occ = self.grid.get(q)
-                if occ is None:
-                    out.add(q)
-                elif occ.color is not piece.color:
-                    out.add(q)
-                    break
-                else:
-                    break
+    def _landings(self, piece: Piece, rank: int, file: int) -> list[Pos]:
+        """Squares above (rank, file) not held by a piece of the same colour."""
+        out = []
+        for pos in self._column(rank, file):
+            occ = self.grid.get(pos)
+            if occ is None or occ.color is not piece.color:
+                out.append(pos)
+        return out
 
-    def _reach(self, piece: Piece) -> set[Pos]:
+    def _reach(self, piece: Piece) -> list[Pos]:
         """Squares a non-pawn piece may move to / capture on (ignoring check)."""
-        out: set[Pos] = set()
+        _layer, rank, file = piece.pos
         kind = piece.type
-        if kind in (PieceType.ROOK, PieceType.QUEEN):
-            for d in _ORTHO:
-                self._slide(piece, *d, out)
-            self._vertical(piece, out)
-        if kind in (PieceType.BISHOP, PieceType.QUEEN):
-            for d in _DIAG:
-                self._slide(piece, *d, out)
-        if kind is PieceType.KING:
-            for d in _ORTHO + _DIAG:
-                for q in self._step(piece.pos, *d):
-                    occ = self.grid.get(q)
-                    if occ is None or occ.color is not piece.color:
-                        out.add(q)
-            self._vertical(piece, out, limit=1)
-        if kind is PieceType.KNIGHT:
-            for d in _KNIGHT:
-                for q in self._step(piece.pos, *d):
-                    occ = self.grid.get(q)
-                    if occ is None or occ.color is not piece.color:
-                        out.add(q)
+        out: list[Pos] = []
+        if kind in (PieceType.KING, PieceType.KNIGHT):
+            for dr, df in _KNIGHT if kind is PieceType.KNIGHT else _ORTHO + _DIAG:
+                out += self._landings(piece, rank + dr, file + df)
+            return out
+        directions = {
+            PieceType.ROOK: _ORTHO,
+            PieceType.BISHOP: _DIAG,
+            PieceType.QUEEN: _ORTHO + _DIAG,
+        }[kind]
+        for dr, df in directions:
+            r, f = rank + dr, file + df
+            while 0 <= r <= MAX_RANK and 0 <= f <= MAX_FILE:
+                out += self._landings(piece, r, f)
+                if self._occupants(r, f):  # blocks every level
+                    break
+                r, f = r + dr, f + df
         return out
 
-    def _pawn_dir(self, piece: Piece) -> int:
-        return 1 if piece.color is Color.WHITE else -1
-
-    def _pawn_attacks(self, piece: Piece) -> set[Pos]:
-        dr = self._pawn_dir(piece)
-        out: set[Pos] = set()
-        for df in (-1, 1):
-            out.update(self._step(piece.pos, dr, df))
-        return out
+    def is_furthest(self, color: Color, rank: int, file: int) -> bool:
+        """Is (rank, file) far enough for a pawn of ``color`` to promote?"""
+        if file in (2, 3):
+            last = 8
+        elif file in (0, MAX_FILE):
+            last = 9
+        else:
+            corner = ('QL' if file == 1 else 'KL') + ('6' if color is Color.WHITE else '1')
+            last = 9 if corner in self.pins.values() else 8
+        return rank >= last if color is Color.WHITE else rank <= MAX_RANK - last
 
     def _pawn_moves(self, piece: Piece):
-        dr = self._pawn_dir(piece)
-        promo = promotion_rank(piece.color)
-        targets = [q for q in self._step(piece.pos, dr, 0) if q not in self.grid]
+        _layer, rank, file = piece.pos
+        dr = pawn_direction(piece.color)
+
+        def move(to, kind=MoveKind.NORMAL, **extra):
+            if kind is MoveKind.NORMAL and self.is_furthest(piece.color, to[1], to[2]):
+                kind = MoveKind.PROMOTION
+            return Move(piece, piece.pos, to, kind=kind, **extra)
+
+        for to in self._column(rank + dr, file):
+            if to not in self.grid:
+                yield move(to)
+        if not piece.has_moved and not self._occupants(rank + dr, file):
+            for to in self._column(rank + 2 * dr, file):
+                if to not in self.grid:
+                    yield move(to)
         for df in (-1, 1):
-            for q in self._step(piece.pos, dr, df):
-                occ = self.grid.get(q)
-                if occ is not None and occ.color is not piece.color:
-                    targets.append(q)
-        for q in targets:
-            reaches = q[1] >= promo if piece.color is Color.WHITE else q[1] <= promo
-            kind = MoveKind.PROMOTION if reaches else MoveKind.NORMAL
-            yield Move(piece, piece.pos, q, kind=kind)
+            for to in self._column(rank + dr, file + df):
+                occ = self.grid.get(to)
+                if occ is not None:
+                    if occ.color is not piece.color:
+                        yield move(to)
+                elif self.en_passant is not None:
+                    crossed, victim = self.en_passant
+                    if crossed == (to[1], to[2]) and victim.color is not piece.color:
+                        yield move(to, MoveKind.EN_PASSANT, captured_at=victim.pos)
+
+    def _castling_moves(self, king: Piece):
+        if king.has_moved or not self.turns[king.color]:
+            return
+        _layer, rank, file = king.pos
+        for rook in self.pieces:
+            if (
+                rook.type is not PieceType.ROOK
+                or rook.color is not king.color
+                or rook.captured
+                or rook.has_moved
+                or rook.pos[1] != rank
+            ):
+                continue
+            low, high = sorted((file, rook.pos[2]))
+            if any(self._occupants(rank, f) for f in range(low + 1, high)):
+                continue
+            if rook.pos[2] > file:  # kingside: they exchange places
+                to = rook.pos
+            else:  # queenside: the king goes beside the rook
+                to = (rook.pos[0], rank, rook.pos[2] + 1)
+                if to not in self.squares or to in self.grid:
+                    continue
+            if self._attacked(king.pos, king.color.other):
+                return
+            yield Move(
+                king, king.pos, to, kind=MoveKind.CASTLE, rook_from=rook.pos, rook_to=king.pos
+            )
 
     def _pseudo_moves(self, piece: Piece):
         if piece.type is PieceType.PAWN:
             yield from self._pawn_moves(piece)
-        else:
-            for q in sorted(self._reach(piece)):
-                yield Move(piece, piece.pos, q)
+            return
+        for to in self._reach(piece):
+            yield Move(piece, piece.pos, to)
+        if piece.type is PieceType.KING:
+            yield from self._castling_moves(piece)
 
     def _pseudo_board_moves(self, color: Color):
-        for name, (_owner, _f0, pins, _z) in ATTACK_BOARDS.items():
-            on_board = [self.grid[s] for s in self.board_squares(name) if s in self.grid]
-            if len(on_board) > 1 or (on_board and on_board[0].color is not color):
+        taken = set(self.pins.values())
+        for name, here in self.pins.items():
+            riders = self.riders(name)
+            if len(riders) > 1 or self.controller(name) is not color:
                 continue
-            here = self.pins[name]
-            for to in (here - 1, here + 1):
-                if 0 <= to < len(pins):
-                    yield BoardMove(name, here, to)
+            for to in adjacent_pins(here):
+                if to in taken:
+                    continue
+                advance = _PIN_LEVEL[int(to[2])][1] - _PIN_LEVEL[int(here[2])][1]
+                if riders and advance * pawn_direction(color) < 0:
+                    continue  # only an empty board may go backward
+                yield BoardMove(name, here, to)
 
     # -------------------------------------------------------------- legality
 
     def _is_legal(self, move: Move | BoardMove) -> bool:
         color = self.to_move
         record = self._do_apply(move)
-        safe = not self._attacked(self.kings[color].pos, color.other)
+        king = self.kings[color]
+        safe = not self._attacked(king.pos, color.other)
+        if safe and isinstance(move, BoardMove):
+            for pawn in self._due_promotions(record):
+                if pawn.color is color:
+                    continue
+                for choice in (PieceType.QUEEN, PieceType.KNIGHT):
+                    pawn.type = choice
+                    safe = safe and not self._attacked(king.pos, color.other)
+                pawn.type = PieceType.PAWN
         self._do_undo(record)
         return safe
 
     def _attacked(self, pos: Pos, by: Color) -> bool:
-        for piece in self.pieces:
-            if piece.color is not by or piece.captured:
-                continue
-            if piece.type is PieceType.PAWN:
-                if pos in self._pawn_attacks(piece):
-                    return True
-            elif pos in self._reach(piece):
-                return True
-        return False
+        """Only the file and rank matter: an attacker picks its landing level."""
+        _layer, rank, file = pos
+        for dr, df in _ORTHO + _DIAG:
+            diagonal = bool(dr and df)
+            slider = PieceType.BISHOP if diagonal else PieceType.ROOK
+            r, f, distance = rank + dr, file + df, 1
+            while 0 <= r <= MAX_RANK and 0 <= f <= MAX_FILE:
+                occupants = self._occupants(r, f)
+                for piece in occupants:
+                    if piece.color is not by:
+                        continue
+                    if piece.type is PieceType.QUEEN or piece.type is slider:
+                        return True
+                    if distance == 1 and piece.type is PieceType.KING:
+                        return True
+                    if (
+                        distance == 1
+                        and diagonal
+                        and piece.type is PieceType.PAWN
+                        and dr == -pawn_direction(by)
+                    ):
+                        return True
+                if occupants:
+                    break
+                r, f, distance = r + dr, f + df, distance + 1
+        return any(
+            piece.color is by and piece.type is PieceType.KNIGHT
+            for dr, df in _KNIGHT
+            for piece in self._occupants(rank + dr, file + df)
+        )
 
     def _has_any_legal_move(self, color: Color) -> bool:
         for piece in self.pieces:
@@ -410,57 +519,122 @@ class TriDGame:
 
     # ------------------------------------------------------- apply / undo core
 
-    def _shift_board(self, name: str, pin: int) -> None:
-        old = self.board_squares(name)
-        carried = [self.grid.pop(s) for s in old if s in self.grid]
-        delta = ATTACK_BOARDS[name][2][pin] - ATTACK_BOARDS[name][2][self.pins[name]]
+    def _shift_board(self, name: str, pin: str, riders: list[tuple[Piece, Pos]]) -> None:
+        """Re-hang a board on ``pin``; ``riders`` are (piece, new square)."""
+        for piece, _to in riders:
+            del self.grid[piece.pos]
         self.pins[name] = pin
         self._refresh_squares()
-        for piece in carried:
-            layer, rank, file = piece.pos
-            piece.pos = (layer, rank + delta, file)
-            self.grid[piece.pos] = piece
+        for piece, to in riders:
+            piece.pos = to
+            self.grid[to] = piece
+
+    def _due_promotions(self, record: _Record) -> list[Piece]:
+        """After a board move: carried or waiting pawns now on their furthest rank."""
+        pawns = [piece for piece, _frm in record.carried]
+        left = record.move.frm
+        if left[2] in '16':  # a far corner was vacated: is a pawn waiting on it?
+            file = 1 if left[0] == 'Q' else 4
+            color, corner = (
+                (Color.WHITE, (4, 8, file)) if left[2] == '6' else (Color.BLACK, (0, 1, file))
+            )
+            waiting = self.grid.get(corner)
+            if waiting is not None and waiting.color is color and waiting not in pawns:
+                pawns.append(waiting)
+        return [
+            p
+            for p in pawns
+            if p.type is PieceType.PAWN and self.is_furthest(p.color, p.pos[1], p.pos[2])
+        ]
 
     def _do_apply(self, move: Move | BoardMove, promotion: PieceType | None = None) -> _Record:
+        record = _Record(move, self.to_move, self.en_passant, None, [], [], [])
+        self.en_passant = None
         if isinstance(move, BoardMove):
-            self._shift_board(move.board, move.to_pin)
-            return _Record(move, None, False, False, Color.WHITE, quiet=True)
+            old, new = _PIN_SQUARES[move.frm], _PIN_SQUARES[move.to]
+            riders = [(self.grid[s], t) for s, t in zip(old, new, strict=True) if s in self.grid]
+            for piece, _to in riders:
+                record.carried.append((piece, piece.pos))
+                record.moved_flags.append((piece, piece.has_moved))
+                piece.has_moved = True
+                if piece.type is PieceType.PAWN:
+                    record.quiet = False
+            self._shift_board(move.board, move.to, riders)
+            if promotion is not None:
+                for pawn in self._due_promotions(record):
+                    pawn.type = promotion
+                    record.promoted.append(pawn)
+                    record.quiet = False
+            return record
+
         piece = move.piece
-        record = _Record(move, None, piece.has_moved, False, Color.WHITE, quiet=True)
+        record.moved_flags.append((piece, piece.has_moved))
         del self.grid[move.frm]
-        victim = self.grid.pop(move.to, None)
-        if victim is not None:
-            victim.captured = True
-            record.captured = victim
-            record.quiet = False
-        if piece.type is PieceType.PAWN:
-            record.quiet = False
+        if move.kind is MoveKind.CASTLE:
+            rook = self.grid.pop(move.rook_from)
+            record.moved_flags.append((rook, rook.has_moved))
+            rook.pos = move.rook_to
+            rook.has_moved = True
+            self.grid[rook.pos] = rook
+        else:
+            victim = self.grid.pop(move.captured_at or move.to, None)
+            if victim is not None:
+                victim.captured = True
+                record.captured = victim
+                record.quiet = False
         piece.pos = move.to
         piece.has_moved = True
         self.grid[move.to] = piece
-        if move.kind is MoveKind.PROMOTION and promotion is not None:
+        if piece.type is PieceType.PAWN:
+            record.quiet = False
+            if abs(move.to[1] - move.frm[1]) == 2:
+                crossed = ((move.to[1] + move.frm[1]) // 2, move.to[2])
+                self.en_passant = (crossed, piece)
+        if promotion is not None:
             piece.type = promotion
-            record.promoted = True
+            record.promoted.append(piece)
         return record
 
     def _do_undo(self, record: _Record) -> None:
         move = record.move
+        self.en_passant = record.en_passant
+        for pawn in record.promoted:
+            pawn.type = PieceType.PAWN
         if isinstance(move, BoardMove):
-            self._shift_board(move.board, move.frm_pin)
-            return
-        piece = move.piece
-        del self.grid[move.to]
-        if record.promoted:
-            piece.type = PieceType.PAWN
-        piece.pos = move.frm
-        piece.has_moved = record.was_moved
-        self.grid[move.frm] = piece
-        if record.captured is not None:
-            victim = record.captured
-            victim.captured = False
-            self.grid[victim.pos] = victim
+            self._shift_board(move.board, move.frm, record.carried)
+        else:
+            piece = move.piece
+            del self.grid[move.to]
+            if move.kind is MoveKind.CASTLE:
+                rook = self.grid.pop(move.rook_to)
+                rook.pos = move.rook_from
+                self.grid[rook.pos] = rook
+            piece.pos = move.frm
+            self.grid[move.frm] = piece
+            if record.captured is not None:
+                victim = record.captured
+                victim.captured = False
+                self.grid[victim.pos] = victim
+        for piece, flag in record.moved_flags:
+            piece.has_moved = flag
 
     # ---------------------------------------------------------------- state
+
+    def _position_key(self) -> tuple:
+        """What must match for a position to count as repeated (Art. 9.2)."""
+        rights = (PieceType.PAWN, PieceType.ROOK, PieceType.KING)
+        pieces = frozenset(
+            (p.pos, p.type, p.color, p.type in rights and not p.has_moved)
+            for p in self.grid.values()
+        )
+        capturable = self.en_passant is not None and any(
+            move.kind is MoveKind.EN_PASSANT
+            for piece in self.grid.values()
+            if piece.color is self.to_move and piece.type is PieceType.PAWN
+            for move in self._pawn_moves(piece)
+        )
+        crossed = self.en_passant[0] if capturable else None
+        return self.to_move, tuple(sorted(self.pins.items())), pieces, crossed
 
     def _update_state(self) -> None:
         self.in_check = self.in_check_color(self.to_move)
@@ -473,6 +647,13 @@ class TriDGame:
                 self.state = GameState.DRAW
                 self.state_reason = 'stalemate'
             return
-        if len(self.history) >= QUIET_LIMIT and all(r.quiet for r in self.history[-QUIET_LIMIT:]):
-            self.state = GameState.DRAW
-            self.state_reason = 'no capture or pawn move in 50 moves'
+        if all(p.type is PieceType.KING for p in self.grid.values()):
+            reason = 'only the kings remain'
+        elif self._positions.count(self._positions[-1]) >= 3:
+            reason = 'threefold repetition'
+        elif len(self.history) >= QUIET_LIMIT and all(r.quiet for r in self.history[-QUIET_LIMIT:]):
+            reason = 'no capture or pawn move in 50 moves'
+        else:
+            return
+        self.state = GameState.DRAW
+        self.state_reason = reason

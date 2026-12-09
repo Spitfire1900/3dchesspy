@@ -422,6 +422,7 @@ SETTINGS = {
 class Chess3D:
     """The game: three stacked boards, click-to-move, one fixed camera."""
 
+    BEAMS = True  # vertical light beams to cross-board moves (needs 3Dc's level spacing)
     # Per-mode knobs: chess3d.modes.standard subclasses this and overrides them.
     TITLE = 'PROMENADE // DEEP SPACE 9  THREE-DIMENSIONAL CHESS'
     TITLE_TEXT = 'PROMENADE  //  DEEP SPACE 9  \u00b7  THREE-DIMENSIONAL CHESS'
@@ -1870,12 +1871,17 @@ class Chess3D:
         instead of by 3D collider.  The nearest-to-cursor footprint wins."""
         if self.selected is None:
             return None
+        return self._footprint_under_cursor(
+            {target: self._world(target) for target in self.selected_moves}, 0.46
+        )
+
+    def _footprint_under_cursor(self, centres: dict, half: float):
+        """The key whose flat square (``half`` wide each way) is under the cursor."""
         cursor = mouse.position
         best, best_d = None, 1e9
-        for target in self.selected_moves:
-            centre = self._world(target)
+        for target, centre in centres.items():
             quad = [
-                self._ui_point(centre + Vec3(dx * 0.46, 0.02, dz * 0.46))
+                self._ui_point(centre + Vec3(dx * half, 0.02, dz * half))
                 for dx, dz in ((-1, -1), (1, -1), (1, 1), (-1, 1))
             ]
             if any(q is None for q in quad):
@@ -2005,7 +2011,7 @@ class Chess3D:
             # around the foot of the piece being taken.
             marker.scale = (1.3, 1, 1.3) if marker_color is CAPTURE_MARKER else (0.98, 1, 0.98)
             marker.enabled = True
-            if target[0] != piece.pos[0] and self.settings['guides']:
+            if self.BEAMS and target[0] != piece.pos[0] and self.settings['guides']:
                 # A translucent vertical guide beam links a cross-board
                 # destination to the selected piece's level.
                 beam_color = marker_color if marker_color is not CAPTURE_MARKER else LEVEL_MARKER

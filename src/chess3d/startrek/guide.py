@@ -22,91 +22,96 @@ PIECE_GUIDE: dict[PieceType, PieceLesson] = {
     PieceType.KING: PieceLesson(
         name='King',
         role='Your most important piece - lose it and you lose.',
-        glance=('Steps one square in any', 'direction, up or down a', 'level too.'),
+        glance=('One square in any', 'direction, on any level.', 'May castle.'),
         reach='All levels',
         like='',
         moves=(
-            'One square in any direction seen from above, landing on the same level or '
-            'the one above or below.',
-            'It may also step straight up or down onto a stacked square.',
+            'One square in any direction seen from above, landing on any level there.',
+            'It cannot move straight up or down.',
         ),
         special=(
-            'There is no castling.',
+            'Castling needs an unmoved king and rook on the same rank with nothing between '
+            'them. King side they swap places; queen side the king goes beside the rook and '
+            "the rook takes the king's square.",
+            'You cannot castle on your first turn, out of check or into check. A king or rook '
+            'carried by an attack board counts as moved.',
             'A king may never move into check. If it is attacked and cannot escape, that '
             'is checkmate.',
         ),
-        tips=('Watch the levels above and below your king, not just its own.',),
+        tips=('Check follows files, ranks and diagonals through every level.',),
     ),
     PieceType.QUEEN: PieceLesson(
         name='Queen',
         role='The strongest piece: long range in every direction.',
-        glance=('Rook and bishop slides;', 'may change level along', 'the way.'),
+        glance=('Rook and bishop slides;', 'lands on any level.'),
         reach='All levels',
         like='',
         moves=(
-            'Slides along files, ranks and diagonals seen from above. Each step may land '
-            'on the same level or the one above or below.',
-            'It also slides straight up or down through stacked squares.',
-            'The first piece in a path blocks it.',
+            'Slides along files, ranks and diagonals seen from above, and lands on any '
+            'level at the destination.',
+            'A piece on any level blocks the line beyond it.',
+            'It cannot move straight up or down.',
         ),
         special=('A pawn that reaches the far rank can become a new queen.',),
-        tips=('Before moving it, check every level for attackers on the new square.',),
+        tips=('A piece above or below a square still shuts the line through it.',),
     ),
     PieceType.ROOK: PieceLesson(
         name='Rook',
-        role='A powerful slider on files, ranks and lifts.',
-        glance=('Slides along files and', 'ranks, and straight up', 'or down.'),
+        role='A powerful slider on files and ranks.',
+        glance=('Slides along files and', 'ranks; lands on any', 'level.'),
         reach='All levels',
         like='',
         moves=(
-            'Slides along a file or rank seen from above, changing level by at most one per step.',
-            'It also slides straight up or down through stacked squares.',
+            'Slides along a file or rank seen from above and lands on any level there.',
+            'A piece on any level blocks the line beyond it.',
         ),
-        special=('There is no castling in Tri-D chess.',),
-        tips=('Rooks are strongest where the boards overlap.',),
+        special=('An unmoved rook may castle with its king.',),
+        tips=('An open file is open only if every level on it is empty.',),
     ),
     PieceType.BISHOP: PieceLesson(
         name='Bishop',
         role='A diagonal raider.',
-        glance=('Slides diagonally, hopping', 'between overlapping', 'boards.'),
+        glance=('Slides diagonally;', 'lands on any level.'),
         reach='All levels',
         like='',
         moves=(
-            'Slides diagonally as seen from above. Each step may land on the same level '
-            'or the one above or below.',
-            'It cannot move straight up or down.',
+            'Slides diagonally as seen from above and lands on any level there.',
+            'A piece on any level blocks the diagonal beyond it.',
         ),
         special=(),
-        tips=('Use the overlapping ranks to slip a bishop up or down a level.',),
+        tips=('Attack boards extend the diagonals onto files z and e.',),
     ),
     PieceType.KNIGHT: PieceLesson(
         name='Knight',
         role='The jumper.',
-        glance=('Chess L-jump, landing on', 'any level within one step.'),
+        glance=('Chess L-jump, landing', 'on any level.'),
         reach='All levels',
         like='',
         moves=(
             'Jumps in an L as seen from above: two squares one way and one to the side.',
-            'It may land on its own level or the one above or below, and ignores pieces '
-            'in between.',
+            'It lands on any level there and ignores pieces in between.',
         ),
         special=(),
-        tips=('Knights are good defenders of attack boards.',),
+        tips=('Blocked lines never stop a knight.',),
     ),
     PieceType.PAWN: PieceLesson(
         name='Pawn',
         role="Marches toward the enemy's end of the stack.",
-        glance=('One step forward, captures', 'diagonally; promotes on', 'rank 8 / 1.'),
+        glance=('One step forward (two', 'at first); captures', 'diagonally.'),
         reach='All levels',
         like='',
         moves=(
-            'One square forward, never two.',
+            'One square forward, or two on its first move if the way is clear.',
             'Captures one square diagonally forward.',
-            'Either may land on the same level or the one above or below.',
+            'It lands on any level at the destination.',
         ),
         special=(
-            'Promotes to Queen, Rook, Bishop or Knight on rank 8 (White) or rank 1 (Black).',
-            'There is no en passant.',
+            'En passant: a pawn that just stepped two can be taken on the square it passed.',
+            'Promotes to Queen, Rook, Bishop or Knight on rank 8 (files b, c) or rank 9 '
+            '(files z, e); Black on rank 1 or 0.',
+            'On files a and d the far rank is 9 (0) while an attack board hangs over that '
+            'corner, else 8 (1). A pawn waiting there promotes when the board leaves.',
+            'A pawn carried by an attack board loses its double step.',
         ),
         tips=('Pawns never go back, so advance them with support.',),
     ),
@@ -131,18 +136,20 @@ HELP_SECTIONS: tuple[HelpSection, ...] = (
         'The Goal',
         (
             'Checkmate the enemy King.',
-            '- Check and stalemate work as in chess.',
-            '- A hundred half-moves without a capture or a pawn move is a draw.',
+            '- Stalemate, a position repeated three times and king against king are draws.',
+            '- So are fifty moves each without a capture or a pawn move.',
+            "These are Jens Meder's tournament rules.",
         ),
     ),
     HelpSection(
         'boards',
         'The Boards',
         (
-            'Three 4x4 main levels overlap when seen from above: L1 (crimson inlay) holds '
-            'ranks 1-4, L2 (teal) ranks 3-6 and L3 (gold) ranks 5-8.',
-            'Four 2x2 attack boards (silver = White, violet = Black) start at the ends '
-            'of the stack.',
+            'Three 4x4 main boards overlap when seen from above: W (crimson inlay) holds '
+            'ranks 1-4, N (teal) ranks 3-6 and B (gold) ranks 5-8, on files a-d.',
+            'Four 2x2 attack boards (silver = White, violet = Black) hang from pins at the '
+            'corners of the main boards and add files z and e.',
+            "Pins are QL1-QL6 (z/a side) and KL1-KL6 (d/e side), counted from White's end.",
         ),
     ),
     HelpSection(
@@ -150,9 +157,8 @@ HELP_SECTIONS: tuple[HelpSection, ...] = (
         'Selecting & Moving',
         (
             'Click a piece, then a highlighted square.',
-            'Pieces move as in chess seen from above, but every step may land on the '
-            'same level or the one above or below. Where two levels overlap, a piece can '
-            'climb as it slides.',
+            'Pieces move as in chess seen from above and you choose the level to land on. '
+            'A piece on any level blocks a line, and no move goes straight up or down.',
         ),
     ),
     HelpSection(
@@ -164,12 +170,12 @@ HELP_SECTIONS: tuple[HelpSection, ...] = (
         'attack',
         'Attack Boards',
         (
-            'A vacant board, or one carrying a single piece of yours, may be slid one pin '
-            'position as your whole turn.',
-            '- Click a glowing diamond beside the board (gold = toward Black, teal = '
-            'toward White).',
-            '- Boards with two or more pieces are fixed.',
-            '- The computer never moves attack boards.',
+            'A board holding at most one piece may move as your whole turn.',
+            '- You control it if your piece is on it, or if it is empty and your colour.',
+            '- It goes to a free pin one or two numbers away on its side, or straight '
+            'across to the other side.',
+            '- Only an empty board may move backward.',
+            '- Click the diamond beside a board, then a glowing outline.',
         ),
     ),
     HelpSection(
