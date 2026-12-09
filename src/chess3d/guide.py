@@ -331,8 +331,12 @@ HELP_SECTIONS: tuple[HelpSection, ...] = (
             'There are two ways to win:',
             '- Checkmate the enemy King.',
             '- Capture both of the enemy Princes (one on the X board, one on the Z board).',
-            'A draw happens by stalemate: the side to move has no legal move but its '
-            'king is not in check.',
+            'A draw happens by stalemate (the side to move has no legal move but its '
+            'king is not in check) or by agreement. As house rules, which the original '
+            '3Dc does not have, a position seen three times or fifty moves by each side '
+            'without a capture or pawn move are drawn too.',
+            'Offer Draw in the bottom bar proposes a draw at any time. The computer may '
+            'turn it down, and may offer one itself when neither side is getting anywhere.',
             'Princes are never "in check" - they may simply be captured.',
             'The game tells you when a king is in check ("CHECK!" next to the turn '
             'chip). You must resolve a check on your very next move.',

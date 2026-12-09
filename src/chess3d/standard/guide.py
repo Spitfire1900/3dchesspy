@@ -134,6 +134,9 @@ HELP_SECTIONS: tuple[HelpSection, ...] = (
             'A game is drawn by stalemate (no legal move, but not in check), by insufficient '
             'material, by the fifty-move rule (50 moves by each side without a capture or a '
             'pawn move) or by threefold repetition of a position.',
+            'Players may also agree a draw: press Offer Draw in the bottom bar. The '
+            'computer may turn it down, and may offer one itself when neither side is '
+            'getting anywhere.',
         ),
     ),
     HelpSection(

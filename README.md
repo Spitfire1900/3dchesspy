@@ -110,6 +110,15 @@ poetry run python -m chess3d --mode standard      # or: CHESS3D_MODE=standard
 * `StandardChess3D` subclasses the 3Dc `Chess3D` front-end and only overrides what
   differs; `Chess3D` exposes the per-mode knobs as class attributes.
 
+## Draw offers
+
+Every mode has **Offer Draw** in the bottom bar. With two players the other side is
+asked to accept or decline; a person may offer as often as they like. The computer
+(`src/chess3d/draws.py`, same judgement at every level) accepts when it is clearly
+behind in material, or when the position is level and going nowhere. In that second
+case it also offers a draw itself; if you decline, it waits five of its turns before
+asking again. Two computers simply agree.
+
 ## Sound
 
 Short sound effects come from `assets/sounds/bajoran/` (one WAV per event, see
@@ -148,6 +157,8 @@ music (both on by default). All audio is synthesised by `tools/gen_*`; set
 * A **prince** is never in check and may be captured freely.
 * **Winning:** checkmate the enemy king, **or capture both enemy princes**.
   Stalemate (no legal move, not in check) is a draw.
+* **House-rule draws** (the original has none): a position seen three times, or
+  fifty moves by each side without a capture or pawn move.
 
 The rules engine is a direct port of the original C sources (`init.c`,
 `piece.c`, `engine.c`) fetched via `apt-get source 3dchess` (0.8.1-24); the
@@ -182,7 +193,7 @@ never defined one). In short:
 * Checkmate, stalemate, threefold repetition, the fifty-move rule and king against king.
 
 The engine docstring records how the unclear points are read and which tournament
-articles (clock, arbiter, resignation, agreed draws) are not implemented.
+articles (clock, arbiter, resignation) are not implemented.
 
 Entry point for the home screen: `chess3d.modes.startrek.launch_startrek(app=None,
 on_exit=None)` returns a handle with `stop()` that tears the whole mode down (contract in

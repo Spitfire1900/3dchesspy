@@ -25,6 +25,10 @@ Win conditions (from ``main.c:IsGameFinished`` and the 3Dc rules page):
 * Checkmating the enemy king, or
 * capturing both enemy princes.
 * A stalemate (no legal move, not in check) is a draw.
+
+The original has no other draws.  As house rules, so a game cannot shuffle on
+forever, a position seen three times and fifty moves by each side without a
+capture or a pawn move are drawn too.
 """
 
 from __future__ import annotations
@@ -133,6 +137,7 @@ class _MoveRecord:
     promoted_to: PieceType | None
     last_double_before: Pos | None
     to_move_before: Color
+    clock_before: int = 0
 
 
 _SQUARES = tuple(
@@ -168,6 +173,9 @@ def _sign(v: int) -> int:
 class Game:
     """Full game state plus move generation, legality and undo."""
 
+    QUIET_LIMIT = 100  # half-moves without a capture or pawn move before a draw
+    DRAW_MARGIN = 6.0  # material behind at which the computer takes an offered draw
+
     def __init__(self) -> None:
         self.reset()
 
@@ -184,6 +192,7 @@ class Game:
         self.state = GameState.PLAYING
         self.state_reason = ''
         self.in_check: bool = False
+        self.halfmove_clock = 0
 
         for level, back_rank in (
             (0, _OUTER_BACK_RANK),
@@ -197,6 +206,7 @@ class Game:
                 for file in range(FILES):
                     self._add(PieceType.PAWN, color, (level, pawn_rank, file))
         self.in_check = False
+        self._positions = [self._position_key()]
 
     def setup(self, pieces, to_move: Color = Color.WHITE) -> None:
         """Replace the position with ``pieces`` ((type, color, pos) triples).
@@ -212,6 +222,7 @@ class Game:
             self._add(type_, color, pos)
         self.to_move = to_move
         self.in_check = self.in_check_color(to_move)
+        self._positions = [self._position_key()]
 
     def _add(self, type_: PieceType, color: Color, pos: Pos) -> Piece:
         piece = Piece(type_, color, pos)
@@ -248,7 +259,12 @@ class Game:
         record = self._do_apply(move, promotion)
         record.last_double_before = self.last_double
         record.to_move_before = self.to_move
+        record.clock_before = self.halfmove_clock
         self.history.append(record)
+        quiet = record.captured is None and not (
+            record.promoted_to or move.piece.type is PieceType.PAWN
+        )
+        self.halfmove_clock = self.halfmove_clock + 1 if quiet else 0
         if (
             move.kind is MoveKind.NORMAL
             and move.piece.type is PieceType.PAWN
@@ -258,6 +274,7 @@ class Game:
         else:
             self.last_double = None
         self.to_move = self.to_move.other
+        self._positions.append(self._position_key())
         self._update_state()
 
     def undo_move(self) -> bool:
@@ -268,6 +285,8 @@ class Game:
         self._do_undo(record.move, record)
         self.to_move = record.to_move_before
         self.last_double = record.last_double_before
+        self.halfmove_clock = record.clock_before
+        self._positions.pop()
         self.state = GameState.PLAYING
         self.state_reason = ''
         self.in_check = self.in_check_color(self.to_move)
@@ -524,6 +543,25 @@ class Game:
 
     # ---------------------------------------------------------------- state
 
+    def _position_key(self) -> tuple:
+        """What must match for a position to count as repeated."""
+        pieces = frozenset((p.pos, p.type, p.color) for p in self.grid.values())
+        castling = frozenset(
+            (color, rook.pos)
+            for color, king in self.kings.items()
+            if not king.captured and not king.has_moved and king.pos[0] == 1
+            for rook in (self.grid.get((1, king.pos[1], file)) for file in (0, FILES - 1))
+            if rook and rook.type is PieceType.ROOK and rook.color is color and not rook.has_moved
+        )
+        # A double step only matters while it can actually be taken en passant.
+        en_passant = self.last_double is not None and any(
+            move.kind is MoveKind.EN_PASSANT and self._is_legal(move)
+            for piece in self.grid.values()
+            if piece.type is PieceType.PAWN and piece.color is self.to_move
+            for move in self._pawn_moves(piece)
+        )
+        return self.to_move, pieces, castling, self.last_double if en_passant else None
+
     def _update_state(self) -> None:
         self.in_check = self.in_check_color(self.to_move)
         for color in (Color.WHITE, Color.BLACK):
@@ -536,6 +574,13 @@ class Game:
             else:
                 self.state = GameState.DRAW
                 self.state_reason = 'stalemate'
+            return
+        if self._positions.count(self._positions[-1]) >= 3:
+            self.state = GameState.DRAW
+            self.state_reason = 'threefold repetition'
+        elif self.halfmove_clock >= self.QUIET_LIMIT:
+            self.state = GameState.DRAW
+            self.state_reason = 'fifty-move rule'
 
     def _win(self, winner: Color, reason: str) -> None:
         self.state = GameState.WHITE_WINS if winner is Color.WHITE else GameState.BLACK_WINS

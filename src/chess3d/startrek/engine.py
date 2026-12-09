@@ -56,8 +56,9 @@ How this engine reads the unclear points
 * A board move that would promote the opponent's waiting pawn is illegal if a
   new queen or knight there would leave the mover in check.
 * Draw claims are applied automatically (threefold repetition, fifty moves).
-  The only dead position detected is king against king.  Clock, arbiter,
-  resignation and agreed-draw articles are not implemented.
+  The only dead position detected is king against king.  Draws by agreement
+  are offered through the front-end (:mod:`chess3d.draws`).  Clock, arbiter and
+  resignation articles are not implemented.
 """
 
 from __future__ import annotations
@@ -226,6 +227,16 @@ class TriDGame:
         if type_ is PieceType.KING:
             self.kings[color] = piece
         return piece
+
+    @property
+    def halfmove_clock(self) -> int:
+        """Half-moves since the last capture or pawn move."""
+        count = 0
+        for record in reversed(self.history):
+            if not record.quiet:
+                break
+            count += 1
+        return count
 
     # ----------------------------------------------------------------- boards
 
@@ -651,7 +662,7 @@ class TriDGame:
             reason = 'only the kings remain'
         elif self._positions.count(self._positions[-1]) >= 3:
             reason = 'threefold repetition'
-        elif len(self.history) >= QUIET_LIMIT and all(r.quiet for r in self.history[-QUIET_LIMIT:]):
+        elif self.halfmove_clock >= QUIET_LIMIT:
             reason = 'no capture or pawn move in 50 moves'
         else:
             return

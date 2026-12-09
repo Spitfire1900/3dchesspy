@@ -138,6 +138,9 @@ HELP_SECTIONS: tuple[HelpSection, ...] = (
             'Checkmate the enemy King.',
             '- Stalemate, a position repeated three times and king against king are draws.',
             '- So are fifty moves each without a capture or a pawn move.',
+            'Players may also agree a draw: press Offer Draw in the bottom bar. The '
+            'computer may turn it down, and may offer one itself when neither side is '
+            'getting anywhere.',
             "These are Jens Meder's tournament rules.",
         ),
     ),

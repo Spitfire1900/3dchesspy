@@ -407,7 +407,8 @@ class HomeScreen:
         if self.active:
             self._close_ui()
         self.active = True
-        for panel in (self.app.help_panel, self.app.settings_panel, self.app.lesson_panel):
+        app = self.app
+        for panel in (app.help_panel, app.settings_panel, app.lesson_panel, app.draw_panel):
             panel.enabled = False  # else the stash would bring it back over the next game
         self._suspend_game()
         self._build_ui()

@@ -18,7 +18,7 @@ def front_end() -> base.Chess3D:
     chess.ambience = Ambience(loader=lambda pack: None)
     chess.selected = None
     chess.settings_buttons = {k: SimpleNamespace(text='') for k, _ in base.Chess3D.SETTINGS_ROWS}
-    for name in ('help_panel', 'settings_panel', 'lesson_panel'):
+    for name in ('help_panel', 'settings_panel', 'lesson_panel', 'draw_panel'):
         setattr(chess, name, SimpleNamespace(enabled=False))
     return chess
 
