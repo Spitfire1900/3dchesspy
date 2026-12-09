@@ -43,7 +43,7 @@ from ursina import (
 from ursina.prefabs.sky import Sky
 from ursina.shaders.unlit_shader import unlit_shader
 
-from chess3d import display, home_padd
+from chess3d import display, draws, home_padd
 from chess3d.ai import LEVELS as CPU_LEVELS
 from chess3d.ai import Level
 from chess3d.ai import choose_move as cpu_choose_move
@@ -389,6 +389,14 @@ def _icon_texture(name: str) -> Texture:
         box = (c - 25 * ss, c - 25 * ss, c + 25 * ss, c + 25 * ss)
         d.ellipse(box, outline=white, width=w)
         d.pieslice(box, 90, 270, fill=white)
+    elif name == 'draw':  # an equals sign in a ring: honours even
+        d.ellipse(
+            (c - 27 * ss, c - 27 * ss, c + 27 * ss, c + 27 * ss),
+            outline=(210, 150, 70, 255),
+            width=w,
+        )
+        for y in (-7, 7):
+            d.line((c - 13 * ss, c + y * ss, c + 13 * ss, c + y * ss), fill=white, width=w)
     elif name == 'quit':
         d.rectangle((c - 24 * ss, c - 24 * ss, c + 4 * ss, c + 24 * ss), outline=white, width=w)
         d.line((c - 4 * ss, c, c + 26 * ss, c), fill=white, width=w)
@@ -423,6 +431,11 @@ class Chess3D:
     """The game: three stacked boards, click-to-move, one fixed camera."""
 
     BEAMS = True  # vertical light beams to cross-board moves (needs 3Dc's level spacing)
+    # Draw offers (class defaults, so every front-end starts with none).
+    _draw_notice = ''  # shown after the side to move in the status line
+    _draw_queued = False  # offered while the computer was thinking
+    _draw_declined_ply: int | None = None  # when the computer's offer was last declined
+    _draw_from_cpu = False  # who made the offer now on screen
     # Per-mode knobs: chess3d.modes.standard subclasses this and overrides them.
     TITLE = 'PROMENADE // DEEP SPACE 9  THREE-DIMENSIONAL CHESS'
     TITLE_TEXT = 'PROMENADE  //  DEEP SPACE 9  \u00b7  THREE-DIMENSIONAL CHESS'
@@ -907,6 +920,7 @@ class Chess3D:
             button.text_entity.color = TEXT_MAIN
             button.on_click = partial(self._choose_promotion, piece_type)
         self.promo_panel.enabled = False
+        self._build_draw_prompt()
 
         self._build_tutorial()
         self._build_lesson()
@@ -1237,20 +1251,22 @@ class Chess3D:
                 )
             self._glyph(parent, x, 0, 0.011)
 
-        left_bar = self._bottom_bar(left, 0.9)
-        self._bar_button(left_bar, 'New Game', 'refresh', -0.355, 0.19, self._on_new_game)
-        divider(left_bar, -0.26)
-        self._bar_button(left_bar, 'Undo', 'undo', -0.19, 0.14, self._on_undo)
-        divider(left_bar, -0.12)
+        left_bar = self._bottom_bar(left, 1.09)
+        self._bar_button(left_bar, 'New Game', 'refresh', -0.45, 0.19, self._on_new_game)
+        divider(left_bar, -0.355)
+        self._bar_button(left_bar, 'Undo', 'undo', -0.285, 0.14, self._on_undo)
+        divider(left_bar, -0.215)
+        self._bar_button(left_bar, 'Offer Draw', 'draw', -0.12, 0.19, self._on_offer_draw)
+        divider(left_bar, -0.025)
         self.cpu_level_button = self._bar_button(
-            left_bar, 'CPU Off', 'cpu', -0.025, 0.19, self._cycle_cpu_level
+            left_bar, 'CPU Off', 'cpu', 0.07, 0.19, self._cycle_cpu_level
         )
-        divider(left_bar, 0.07)
+        divider(left_bar, 0.165)
         self.cpu_side_button = self._bar_button(
-            left_bar, 'As Black', 'side', 0.165, 0.19, self._cycle_cpu_side
+            left_bar, 'As Black', 'side', 0.26, 0.19, self._cycle_cpu_side
         )
-        divider(left_bar, 0.26)
-        self._bar_button(left_bar, 'Settings', 'gear', 0.355, 0.19, self._toggle_settings)
+        divider(left_bar, 0.355)
+        self._bar_button(left_bar, 'Settings', 'gear', 0.45, 0.19, self._toggle_settings)
 
         self._build_right_bar(right, divider)
 
@@ -1366,6 +1382,7 @@ class Chess3D:
         self.cpu_level_button.label.text = level
         self.cpu_side_button.label.text = f'As {name}'
         self.sound.play('ui_click')
+        self._reset_offers()
         self._cpu_cancel()
         self._cpu_maybe_move()
 
@@ -1413,6 +1430,7 @@ class Chess3D:
         panel.enabled = False
 
     def _tut_start(self) -> None:
+        self._reset_offers()
         self._cpu_cancel()
         if self.pending_promotion is not None:
             self.promo_panel.enabled = False
@@ -1478,6 +1496,113 @@ class Chess3D:
         self.tut_feedback.text = wrap((lesson.retry,), TUTORIAL_WRAP)
         self.tut_feedback.color = color.rgb32(255, 200, 120)
         self._sync()
+
+    # ------------------------------------------------------------ draw offers
+
+    def _build_draw_prompt(self) -> None:
+        self.draw_panel = self._panel(Vec2(0, 0), (0.66, 0.22), alpha=244)
+        self.draw_text = Text(
+            parent=self.draw_panel,
+            text='',
+            origin=(0, 0),
+            position=(0, 0.045),
+            scale=1.1,
+            color=TEXT_MAIN,
+        )
+        for label, x, handler in (
+            ('Accept', -0.13, self._agree_draw),
+            ('Decline', 0.13, self._decline_draw),
+        ):
+            button = Button(
+                parent=self.draw_panel,
+                text=label,
+                scale=(0.2, 0.055),
+                position=(x, -0.045),
+                color=BUTTON_FILL,
+            )
+            button.text_entity.color = TEXT_MAIN
+            button.on_click = handler
+        self.draw_panel.enabled = False
+
+    def _computer_plays(self, side: Color) -> bool:
+        return bool(self.cpu_level) and self.tutorial is None and side in self.cpu_sides
+
+    def _on_offer_draw(self) -> None:
+        """A person offers a draw: the computer answers, or the other player is asked."""
+        game = self.game
+        if (
+            game.state is not GameState.PLAYING
+            or self.tutorial is not None
+            or self.pending_promotion is not None
+            or self._modal_open()
+        ):
+            return
+        computer = [side for side in (Color.WHITE, Color.BLACK) if self._computer_plays(side)]
+        if len(computer) == 2:
+            return  # nobody here to make the offer
+        self._clear_selection()
+        if not computer:
+            offerer, other = game.to_move.value.title(), game.to_move.other.value.title()
+            self._ask_draw(f'{offerer} offers a draw.\n{other}, do you accept?', from_cpu=False)
+        elif self._cpu_busy:  # answered once its move is on the board
+            self._draw_queued = True
+            self._note_draw('draw offered')
+        else:
+            self._answer_draw(computer[0])
+
+    def _ask_draw(self, question: str, from_cpu: bool) -> None:
+        self._draw_from_cpu = from_cpu
+        self.draw_text.text = question
+        self.draw_panel.enabled = True
+
+    def _answer_draw(self, side: Color) -> None:
+        if draws.accepts(self.game, side):
+            self._agree_draw()
+        else:
+            self._note_draw('draw declined')
+            self.sound.play('invalid')
+
+    def _note_draw(self, notice: str) -> None:
+        self._draw_notice = notice
+        self.status_text.text = self._status_string()
+
+    def _agree_draw(self) -> None:
+        self._cpu_cancel()
+        self._reset_offers()
+        draws.agree(self.game)
+        self._sync()
+        self.sound.play('draw')
+
+    def _decline_draw(self) -> None:
+        self.draw_panel.enabled = False
+        self.sound.play('ui_click')
+        if self._draw_from_cpu:
+            self._draw_declined_ply = len(self.game.history)
+        else:
+            self._note_draw('draw declined')
+
+    def _reset_offers(self) -> None:
+        self.draw_panel.enabled = False
+        self._draw_notice = ''
+        self._draw_queued = False
+        self._draw_declined_ply = None
+
+    def _after_turn(self) -> None:
+        """After a move: settle or make a draw offer, then let the computer reply."""
+        game = self.game
+        mover = game.to_move.other
+        if game.state is GameState.PLAYING and self._computer_plays(mover):
+            if self._draw_queued:
+                self._draw_queued = False
+                self._answer_draw(mover)
+            elif draws.may_offer(len(game.history), self._draw_declined_ply) and (
+                draws.dead_position(game)
+            ):
+                if self._computer_plays(game.to_move):  # two computers: simply agree
+                    self._agree_draw()
+                else:
+                    self._ask_draw('The computer offers a draw.', from_cpu=True)
+        self._cpu_maybe_move()
 
     # ------------------------------------------------------------ computer
 
@@ -1802,16 +1927,19 @@ class Chess3D:
             self._open_lesson(piece.type, piece.color is Color.WHITE)
 
     def _modal_open(self) -> bool:
-        return self.help_panel.enabled or self.settings_panel.enabled or self.lesson_panel.enabled
+        panels = (self.help_panel, self.settings_panel, self.lesson_panel, self.draw_panel)
+        return any(panel.enabled for panel in panels)
 
     def _close_modal(self) -> bool:
-        """Close the topmost of the lesson, settings and help overlays, if one is open."""
+        """Close the topmost overlay, if one is open (a draw offer counts as declined)."""
         if self.lesson_panel.enabled:
             self._toggle_lesson()
         elif self.settings_panel.enabled:
             self._toggle_settings()
         elif self.help_panel.enabled:
             self._toggle_help()
+        elif self.draw_panel.enabled:
+            self._decline_draw()
         else:
             return False
         return True
@@ -2085,6 +2213,7 @@ class Chess3D:
         capture = self.game.grid.get(move.to) is not None or move.captured_at is not None
         cross = move.to[0] != move.frm[0]
         self.game.apply_move(move, promotion=promotion)
+        self._draw_notice = ''
         self._sync()
         state = self.game.state
         if state is GameState.DRAW:
@@ -2105,7 +2234,7 @@ class Chess3D:
         if self.tutorial is not None:
             self._tut_after_move(move)
             return
-        self._cpu_maybe_move()
+        self._after_turn()
 
     def _clear_selection(self) -> None:
         if self.selected is not None:
@@ -2136,6 +2265,7 @@ class Chess3D:
             and self.game.to_move not in self.cpu_sides
             else 1
         )
+        self._reset_offers()
         undone = False
         for _ in range(steps):
             if self.game.history and self.game.undo_move():
@@ -2151,6 +2281,7 @@ class Chess3D:
         if self.pending_promotion is not None:
             self.promo_panel.enabled = False
             self.pending_promotion = None
+        self._reset_offers()
         self._cpu_cancel()
         self.game.reset()
         self._rebuild_piece_entities()
@@ -2301,11 +2432,12 @@ class Chess3D:
         side = 'White' if game.to_move is Color.WHITE else 'Black'
         if self.tutorial is not None:
             return f'Tutorial {self.tutorial + 1}/{len(self.TUTORIAL_LESSONS)}'
+        notice = f' - {self._draw_notice}' if self._draw_notice else ''
         if self._cpu_busy:
-            return f'{side} (computer) is thinking...'
+            return f'{side} (computer) is thinking...{notice}'
         if game.in_check:
-            return f'{side} to move - CHECK!'
-        return f'{side} to move'
+            return f'{side} to move - CHECK!{notice}'
+        return f'{side} to move{notice}'
 
     # ----------------------------------------------------------------- update
 

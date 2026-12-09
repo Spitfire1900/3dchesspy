@@ -417,9 +417,6 @@ class StarTrekChess(Chess3D):
                 entity.square = pos
                 self.squares[pos] = entity
 
-    def _computer_plays(self, side: Color) -> bool:
-        return bool(self.cpu_level) and self.tutorial is None and side in self.cpu_sides
-
     def _refresh_handles(self) -> None:
         game = self.game
         available: set[str] = set()
@@ -703,6 +700,7 @@ class StarTrekChess(Chess3D):
                 self.sound.play('ui_click')
                 return
         self.game.apply_move(move, promotion)
+        self._draw_notice = ''
         self._sync()
         state = self.game.state
         if state is GameState.DRAW:
@@ -719,7 +717,7 @@ class StarTrekChess(Chess3D):
         if self.tutorial is not None:
             self._tut_after_move(move)
             return
-        self._cpu_maybe_move()
+        self._after_turn()
 
     def _tut_after_move(self, move) -> None:
         super()._tut_after_move(move)
@@ -775,6 +773,7 @@ class StarTrekChess(Chess3D):
         if self.pending_promotion is not None:
             self.promo_panel.enabled = False
             self.pending_promotion = None
+        self._reset_offers()
         self._cpu_cancel()
         self.game.reset()
         self._rebuild_piece_entities()
