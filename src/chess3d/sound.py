@@ -69,6 +69,67 @@ AMBIENCE_VOLUMES = (0.15, 0.3, 0.5, 0.75)
 CROSSFADE = 12.0  # seconds over which one track fades into the next
 
 
+class Track:
+    """One ambience track, decoded whole into memory and played from there.
+
+    Ursina's ``Audio`` lets Panda3D *stream* files this long (over the 1 MB
+    ``audio-preload-threshold``), and Panda 1.10's WAV stream seeks to
+    ``time * byte_rate`` without rounding to a whole sample: about half of all
+    resumes land on an odd byte, and the 16-bit samples then play byte-swapped,
+    as loud white noise, until the track is stopped. Resuming is exactly that seek
+    (the home screen pauses its music while another mode runs), so these tracks are
+    loaded as samples, which OpenAL seeks by sample frame. ``Audio.resume`` would
+    also reload the clip by name, falling back to streaming, so pausing is done
+    here: ``volume``, ``length``, ``play``, ``pause``, ``resume`` and ``stop``
+    mirror the parts of ``Audio`` that :class:`Ambience` uses.
+    """
+
+    def __init__(self, path: Path) -> None:
+        from panda3d.core import AudioManager, Filename
+        from ursina.audio import _audio_manager  # ursina updates it every frame
+
+        self._sound = _audio_manager.get_sound(
+            Filename.from_os_specific(str(path)), False, AudioManager.SM_sample
+        )
+        self._volume = 1.0
+        self._resume_at: float | None = None
+
+    @property
+    def length(self) -> float:
+        return self._sound.length()
+
+    @property
+    def volume(self) -> float:
+        return self._volume
+
+    @volume.setter
+    def volume(self, value: float) -> None:
+        from ursina.audio import Audio, audio_groups
+
+        self._volume = value  # scaled like an Audio clip in the default 'sfx' group
+        self._sound.set_volume(value * Audio.volume_multiplier * audio_groups.sfx.volume_multiplier)
+
+    def play(self) -> None:
+        self._resume_at = None
+        self._sound.set_time(0.0)
+        self._sound.play()
+
+    def pause(self) -> None:
+        self._resume_at = self._sound.get_time()
+        self._sound.stop()
+
+    def resume(self) -> None:
+        if self._resume_at is None:
+            return
+        self._sound.set_time(self._resume_at)
+        self._resume_at = None
+        self._sound.play()
+
+    def stop(self, destroy: bool = True) -> None:  # noqa: ARG002 - Audio's signature
+        self._resume_at = None
+        self._sound.stop()
+
+
 class Ambience:
     """Shuffled playlist of long ambient tracks with seamless crossfades.
 
@@ -100,12 +161,10 @@ class Ambience:
 
     @staticmethod
     def _load_audio(pack: str):
-        from ursina import Audio, application
+        from ursina import application
 
-        rel = Path('assets') / 'music' / pack / 'ambience.wav'
-        if not (Path(application.asset_folder) / rel).exists():
-            return None
-        return Audio(rel.as_posix(), loop=False, autoplay=False, auto_destroy=False)
+        path = Path(application.asset_folder) / 'assets' / 'music' / pack / 'ambience.wav'
+        return Track(path) if path.exists() else None
 
     def _clip(self, pack: str):
         if pack not in self._clips:
@@ -156,7 +215,7 @@ class Ambience:
 
     def stop(self) -> None:
         if not self._started or self._paused:
-            return  # pausing a paused clip would lose its pitch, leaving it silent
+            return  # pausing a stopped clip would lose its place in the track
         self._paused = True
         for pack in (self.current, self.upcoming):
             if pack is not None:
@@ -199,7 +258,7 @@ class Ambience:
         nxt = self._clip(self.upcoming)
         self._next_elapsed += dt
         if remaining <= 0.05:  # old track is done: hand over
-            clip.stop(destroy=False)  # Ursina destroys by default; this clip plays again
+            clip.stop(destroy=False)
             clip.volume = self.volume
             nxt.volume = self.volume
             self.current, self.upcoming = self.upcoming, None

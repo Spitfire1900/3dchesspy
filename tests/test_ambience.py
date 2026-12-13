@@ -2,7 +2,7 @@
 
 import random
 
-from chess3d.sound import CROSSFADE, Ambience
+from chess3d.sound import CROSSFADE, Ambience, Track
 
 LENGTH = 300.0
 
@@ -93,3 +93,36 @@ def test_stopping_twice_pauses_once():
     amb.start()
     amb.start()
     assert calls == ['pause', 'resume']
+
+
+class FakeSound:
+    """Stands in for a Panda3D AudioSound: records the times it is played from."""
+
+    def __init__(self) -> None:
+        self.time = 0.0
+        self.played_from: list[float] = []
+
+    def set_time(self, t: float) -> None:
+        self.time = t
+
+    def get_time(self) -> float:
+        return self.time
+
+    def play(self) -> None:
+        self.played_from.append(self.time)
+
+    def stop(self) -> None:
+        self.time = 0.0
+
+
+def test_track_resumes_where_it_was_paused():
+    track = Track.__new__(Track)  # skip loading a real clip
+    track._sound, track._resume_at = FakeSound(), None
+    track.play()
+    track._sound.time = 42.123  # some way into the track
+    track.pause()
+    track.resume()
+    track.resume()  # nothing paused any more: no second restart
+    track.stop()
+    track.resume()
+    assert track._sound.played_from == [0.0, 42.123]
