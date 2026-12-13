@@ -16,7 +16,7 @@ import os
 import sys
 import threading
 from functools import partial
-from math import atan, atan2, cos, degrees, hypot, radians, sin, tan
+from math import atan, cos, degrees, hypot, radians, sin, tan
 from pathlib import Path
 from time import monotonic
 
@@ -43,7 +43,7 @@ from ursina import (
 from ursina.prefabs.sky import Sky
 from ursina.shaders.unlit_shader import unlit_shader
 
-from chess3d import display, draws, home_padd
+from chess3d import atmosphere, display, draws, home_padd, meshes, render
 from chess3d.ai import LEVELS as CPU_LEVELS
 from chess3d.ai import Level
 from chess3d.ai import choose_move as cpu_choose_move
@@ -71,10 +71,13 @@ from chess3d.tutorial import LESSONS as TUTORIAL_LESSONS
 # The reference look: a symmetric corner view through a moderate lens, so
 # the three boards keep near-identical perspective.  The camera never moves.
 CPU_MIN_DELAY = 0.5  # seconds before the computer plays its move
-CAM_CENTER = Vec3(0.9, 2.89, 7.55)  # near mid-stack, nudged clear of the right HUD
+# The orbit pivot sits on the stack's centre line (x = 0, mid-stack z), so the
+# column stays put as the view orbits or zooms; _apply_camera then slides the
+# camera sideways to centre the boards' outline on screen.
+CAM_CENTER = Vec3(0.0, 3.228, 7.32)
 CAM_YAW = 220.5
 CAM_PITCH = 24.0
-CAM_DIST = 58.0
+CAM_DIST = 57.17
 MIN_DIST = 30.0
 MAX_DIST = 85.0
 PITCH_MIN = 15.0
@@ -85,6 +88,8 @@ VERTICAL_FOV = 23.0  # minimum vertical extent (stack of 3 boards + margin)
 WIDE_BODIES = {PieceType.KNIGHT, PieceType.CANNON, PieceType.GALLEY}
 PIECE_SCALE = 1.2  # pieces are drawn bold: nearly a full square wide
 SLAB = 8.4  # stone slab edge length (squares span 8)
+SQUARE_BEVEL = 0.035  # chamfer on each square: a fine seam between the stones
+RAIL_RADIUS = 0.13  # brass rod round each slab
 FLOOR_Y = -2.3
 # Horizontal direction shadows fall (away from the key light), unit length.
 _sl = hypot(KEY_DIR[0], KEY_DIR[2])
@@ -190,6 +195,7 @@ def _glow(entity: Entity, order: int = 20, depth_test: bool = True, xray: bool =
     if xray:
         entity.set_depth_test(False)
     entity.set_bin('fixed', order)
+    render.no_shadow(entity)
     return entity
 
 
@@ -197,7 +203,57 @@ def _soft(entity: Entity, order: int = 10) -> Entity:
     """Alpha-blended decal (soft shadows): drawn after opaque, never writes depth."""
     entity.set_depth_write(False)
     entity.set_bin('fixed', order)
+    render.no_shadow(entity)
     return entity
+
+
+# Shader inputs per surface; every lit scene part picks one of these.
+MATERIALS = {
+    'square_light': dict(gloss=70.0, spec_amount=0.55, reflectivity=0.30, rim_amount=0.0,
+                         exposure=0.92, bump=0.006),
+    'square_dark': dict(gloss=110.0, spec_amount=0.75, reflectivity=0.45, rim_amount=0.0,
+                        exposure=0.95, bump=0.006),
+    'slab': dict(gloss=30.0, spec_amount=0.30, reflectivity=0.18, rim_amount=0.25,
+                 exposure=1.25, bump=0.010),
+    'brass': dict(gloss=120.0, spec_amount=1.0, reflectivity=0.75, rim_amount=0.30, metal=1.0,
+                  hammer=0.06),
+    'floor': dict(gloss=60.0, spec_amount=0.45, reflectivity=0.40, rim_amount=0.0,
+                  exposure=0.72, bump=0.03, deck=1.0),
+    'body_white': dict(gloss=55.0, spec_amount=0.45, reflectivity=0.30, rim_amount=0.25,
+                       exposure=1.08, sss=0.55, veining=0.35),
+    'body_black': dict(gloss=220.0, spec_amount=1.1, reflectivity=0.55, rim_amount=0.35,
+                       exposure=1.25, sss=0.10, veining=0.22),
+    'metal': dict(gloss=140.0, spec_amount=1.1, reflectivity=0.8, rim_amount=0.30, metal=1.0,
+                  hammer=0.12),
+    'glow': dict(gloss=200.0, spec_amount=0.8, reflectivity=0.3, rim_amount=0.2,
+                 emission=0.8, exposure=1.1),
+}  # fmt: skip
+
+
+def set_material(entity, name: str):
+    """Light ``entity`` with the studio shader using the ``name`` preset."""
+    if entity.shader is not studio_shader:
+        entity.shader = studio_shader
+    for key, value in MATERIALS[name].items():
+        entity.set_shader_input(key, value)
+    return entity
+
+
+def build_deck(position, scale=60) -> Entity:
+    """Burgundy deck with brass inlay rings, far below the boards: it takes
+    the boards' shadows but casts none."""
+    deck = Entity(model='plane', texture=_asset('floor.png'), scale=(scale, 1, scale),
+                  position=position)  # fmt: skip
+    set_material(deck, 'floor')
+    deck.set_shader_input('deck_size', float(scale))
+    render.no_shadow(deck)
+    return deck
+
+
+def build_sky() -> Entity:
+    sky = Sky(texture=_asset('sky_gradient.png'))
+    render.no_shadow(sky)
+    return sky
 
 
 def apply_piece_material(root: Entity, white: bool) -> None:
@@ -208,28 +264,10 @@ def apply_piece_material(root: Entity, white: bool) -> None:
             continue
         if child.texture is None:  # lathe meshes: an unbound sampler reads black
             child.texture = _white_texture()
-        child.shader = studio_shader
         mat = getattr(child, 'mat', 'body')
-        if mat == 'glow':
-            child.set_shader_input('gloss', 120.0)
-            child.set_shader_input('spec_amount', 0.8)
-            child.set_shader_input('reflectivity', 0.2)
-            child.set_shader_input('rim_amount', 0.2)
-            child.set_shader_input('emission', 0.8)
-            child.set_shader_input('exposure', 1.1)
-        elif mat == 'metal':
-            child.set_shader_input('gloss', 90.0)
-            child.set_shader_input('spec_amount', 1.3)
-            child.set_shader_input('reflectivity', 0.5)
-            child.set_shader_input('rim_amount', 0.35)
-            child.set_shader_input('metal', 1.0)
-            child.set_shader_input('exposure', 1.0)
-        else:
-            child.set_shader_input('gloss', 45.0 if white else 150.0)
-            child.set_shader_input('spec_amount', 0.35 if white else 1.3)
-            child.set_shader_input('reflectivity', 0.12 if white else 0.2)
-            child.set_shader_input('rim_amount', 0.25 if white else 0.3)
-            child.set_shader_input('exposure', 1.0 if white else 1.05)
+        if mat == 'body':
+            mat = 'body_white' if white else 'body_black'
+        set_material(child, mat)
 
 
 _TEX_CACHE: dict = {}
@@ -422,6 +460,8 @@ SETTINGS = {
     'animations': True,
     'guides': True,
     'glow': True,
+    'effects': True,  # shadows, ambient occlusion, bloom, light shafts, dust
+    'fps': False,  # Ursina's frame-rate counter in the top-right corner
     'volume': 0.75,
     'music_volume': 0.3,
 }
@@ -472,6 +512,8 @@ class Chess3D:
         ('animations', 'Animate moves'),
         ('guides', 'Cross-board light beams'),
         ('glow', 'Pulsing highlights'),
+        ('effects', 'Lighting effects'),
+        ('fps', 'Frame rate counter'),
         ('display', 'Display'),
     )
 
@@ -526,6 +568,7 @@ class Chess3D:
         self._rebuild_piece_entities()
         self._apply_camera()
         self._sync()  # fill the status line and piece card, however we were launched
+        render.skip_static_updates()
         self.ambience.start()
 
         if os.environ.get('CHESS3D_PROBE'):  # dev aid: print window pixels of squares
@@ -563,15 +606,8 @@ class Chess3D:
         return self._world(pos) + Vec3(0, 0.025, 0)
 
     def _build_scene(self) -> None:
-        Sky(texture=_asset('sky_gradient.png'))
-
-        Entity(  # burgundy deck with brass inlay rings, far below the boards
-            model='plane',
-            texture=_asset('floor.png'),
-            scale=(60, 1, 60),
-            position=self.FLOOR_POS,
-            shader=unlit_shader,
-        )
+        build_sky()
+        build_deck(self.FLOOR_POS)
 
         # The Celestial Temple: a cold blue-white glow hanging far behind the boards.
         for scale, rgba in (
@@ -579,7 +615,7 @@ class Chess3D:
             (22, (170, 205, 255, 170)),
             (8, (240, 248, 255, 200)),
         ):
-            _glow(
+            temple = _glow(
                 Entity(
                     model='quad',
                     texture=_asset('glow.png'),
@@ -590,6 +626,7 @@ class Chess3D:
                 ),
                 order=1,
             )
+        render.set_light_source(temple)  # god rays stream from the Temple
 
         # Everything board-related hangs under one root.
         self.boards = Entity(name='boards')
@@ -604,19 +641,14 @@ class Chess3D:
                     variant = (level * 7 + rank * 13 + file * 5) % 4
                     square = Entity(
                         parent=self.boards,
-                        model='cube',
-                        scale=(1, 0.2, 1),
+                        model=meshes.bevel_box((1, 0.2, 1), SQUARE_BEVEL),
                         color=color.white,
                         collider='box',
                         position=self._square_world(pos),
                         texture=_asset('squares', f'{name}_{variant}.png'),
-                        shader=studio_shader,
                     )
-                    square.set_shader_input('gloss', 90.0)
-                    square.set_shader_input('spec_amount', 0.40)
-                    square.set_shader_input('reflectivity', 0.34 if name == 'dark' else 0.16)
-                    square.set_shader_input('rim_amount', 0.0)
-                    square.set_shader_input('exposure', 1.40 if name == 'light' else 1.30)
+                    set_material(square, f'square_{name}')
+                    render.no_shadow(square)  # flat tiles on the slab: it casts for them
                     square.square = pos
                     square.base_color = color.white
                     self.squares[pos] = square
@@ -662,18 +694,15 @@ class Chess3D:
             order=29,
         )
         self.guide_columns: list[Entity] = []
+        render.fit_shadows(self.boards, self.FLOOR_POS[1])
+        if render.shadows() is not None:  # full graphics: motes in the lantern light
+            atmosphere.dust_around(self.boards)
 
     def _brass(self, **kwargs) -> Entity:
         """A hammered-brass part (rails, finials) lit by the studio shader."""
         part = Entity(parent=self.boards, color=color.rgb32(*BRASS_RGB), **kwargs)
-        part.shader = studio_shader
         part.texture = _white_texture()
-        part.set_shader_input('gloss', 70.0)
-        part.set_shader_input('spec_amount', 0.9)
-        part.set_shader_input('reflectivity', 0.55)
-        part.set_shader_input('rim_amount', 0.35)
-        part.set_shader_input('metal', 1.0)
-        return part
+        return set_material(part, 'brass')
 
     def _build_board_frame(self, level: int) -> None:
         """Carved stone slab with a brass rail, a glowing inlay line in the board
@@ -686,19 +715,13 @@ class Chess3D:
 
         slab = Entity(
             parent=self.boards,
-            model='cube',
+            model=meshes.bevel_box((SLAB, 0.8, SLAB), 0.08),
             color=color.white,
             texture=_asset('slab_stone.png'),
-            scale=(SLAB, 0.8, SLAB),
             position=(cx, base_y - 0.6, cz),
-            shader=studio_shader,
         )
         slab.texture_scale = (2, 1)
-        slab.set_shader_input('gloss', 40.0)
-        slab.set_shader_input('spec_amount', 0.25)
-        slab.set_shader_input('reflectivity', 0.12)
-        slab.set_shader_input('rim_amount', 0.25)
-        slab.set_shader_input('exposure', 1.15)
+        set_material(slab, 'slab')
 
         # Pool of warm board-coloured light on the deck, directly beneath the board.
         _glow(
@@ -717,7 +740,6 @@ class Chess3D:
         for sx in (-1, 1):
             for horizontal in (True, False):
                 # Brass rail on the slab edge, with an inlay line just inside it.
-                rail_scale = (SLAB + 0.1, 0.26, 0.26) if horizontal else (0.26, 0.26, SLAB + 0.1)
                 lay_scale = (SLAB - 0.34, 0.03, 0.07) if horizontal else (0.07, 0.03, SLAB - 0.34)
                 off = sx * (half + 0.02)
                 lay_off = sx * (half - 0.26)
@@ -731,7 +753,11 @@ class Chess3D:
                     if horizontal
                     else Vec3(cx + lay_off, base_y - 0.015, cz)
                 )
-                self._brass(model='cube', scale=rail_scale, position=rail_pos)
+                self._brass(
+                    model=meshes.rod(SLAB + 0.1, RAIL_RADIUS),
+                    rotation=(0, 0, 90) if horizontal else (90, 0, 0),
+                    position=rail_pos,
+                )
                 inlay = Entity(
                     parent=self.boards,
                     model='cube',
@@ -741,6 +767,7 @@ class Chess3D:
                     shader=unlit_shader,
                 )
                 inlay.set_depth_write(True)
+                render.no_shadow(inlay)
                 # Additive bloom sleeve around the inlay line.
                 _glow(
                     Entity(
@@ -757,11 +784,10 @@ class Chess3D:
                     ),
                     order=3,
                 )
-        for sx in (-1, 1):  # Bajoran-earring finials at the four corners
+        for sx in (-1, 1):  # turned brass finials at the four corners
             for sz in (-1, 1):
                 self._brass(
-                    model='sphere',
-                    scale=0.34,
+                    model=meshes.finial(0.40),
                     position=(cx + sx * (half + 0.02), base_y - 0.02, cz + sz * (half + 0.02)),
                 )
 
@@ -803,21 +829,18 @@ class Chess3D:
         """Glossy ivory / ebony material, plus a soft contact shadow stretched
         away from the key light (a cheap, driver-proof stand-in for shadow maps)."""
         apply_piece_material(root, root.piece.color is Color.WHITE)
-        height = PIECE_HEIGHT[root.piece.type]
+        # The key light's shadow map does the cast shadow; this soft round
+        # decal is only the contact darkening where the base meets the board.
         shadow = Entity(
             parent=root,
             model='plane',
             texture=_asset('shadow_soft.png'),
-            color=color.rgba32(0, 0, 8, 130),
+            color=color.rgba32(0, 0, 8, 105),
             shader=unlit_shader,
         )
         shadow.is_shadow = True
-        dx, dz = SHADOW_DIR
-        shadow.world_rotation_y = degrees(atan2(dx, dz))
-        shadow.scale = (0.78 + height * 0.10, 1, 0.80 + height * 0.80)
-        shadow.world_position = root.world_position + Vec3(dx, 0.012 - 0.025, dz) * (
-            0.12 + height * 0.30
-        )
+        shadow.scale = 0.92
+        shadow.world_position = root.world_position + Vec3(0, 0.012 - 0.025, 0)
         _soft(shadow, order=10)
 
     def _rebuild_piece_entities(self) -> None:
@@ -1282,11 +1305,12 @@ class Chess3D:
 
     def _build_settings(self) -> None:
         self.settings = SETTINGS
-        self.settings_panel = self._panel(Vec2(0, 0.02), (0.56, 0.60), alpha=244)
+        panel_h = 0.12 + 0.06 * len(self.SETTINGS_ROWS)
+        self.settings_panel = self._panel(Vec2(0, 0.02), (0.56, panel_h), alpha=244)
         self.settings_panel.z = -5  # above the HUD, and the home screen's click shade
         self.settings_buttons = {}
         for i, (key, label) in enumerate(self.SETTINGS_ROWS):
-            y = 0.24 - i * 0.06
+            y = panel_h / 2 - 0.06 - i * 0.06
             Text(
                 parent=self.settings_panel,
                 text=label,
@@ -1317,7 +1341,7 @@ class Chess3D:
             text='Close',
             color=BUTTON_FILL,
             scale=(0.2, 0.045),
-            position=(0, -0.255),
+            position=(0, -panel_h / 2 + 0.045),
         )
         close.text_entity.color = TEXT_MAIN
         close.on_click = self._toggle_settings
@@ -1332,6 +1356,10 @@ class Chess3D:
         self.ambience.set_volume(settings['music_volume'])
         if self.ambience.enabled != settings['music']:
             self.ambience.set_enabled(settings['music'])
+        render.set_effects(settings['effects'])
+        counter = getattr(window, 'fps_counter', None)  # absent without a window
+        if counter is not None:
+            counter.enabled = settings['fps']
         for key, button in self.settings_buttons.items():
             if key in ('volume', 'music_volume'):
                 button.text = f'{round(settings[key] * 100)}%'
@@ -2517,19 +2545,46 @@ class Chess3D:
         camera.fov = degrees(2 * atan(max(t_h, t_v * aspect)))
         yaw = radians(self.cam_yaw)
         pitch = radians(self.cam_pitch)
-        offset = (
-            Vec3(
-                sin(yaw) * cos(pitch),
-                sin(pitch),
-                cos(yaw) * cos(pitch),
-            )
-            * self.cam_dist
-        )
-        camera.position = self.cam_target + offset
+        back = Vec3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch))
+        right = Vec3(-cos(yaw), 0, sin(yaw))  # the camera's screen-right (no roll)
+        # Perspective makes the stack's outline lopsided (nearer boards look
+        # bigger), so slide sideways until it sits centred left-to-right.  The
+        # slide is worked out from the un-panned pivot, so a middle-drag pan
+        # still moves the view.
+        shift = self._centring_shift(self.CAM_CENTER + back * self.cam_dist, back, right)
+        camera.position = self.cam_target + back * self.cam_dist + right * shift
         # Aim straight at the target with no roll (look_at leaves the horizon
         # tilted by several degrees); this matches the browser build's view.
         camera.rotation = (self.cam_pitch, self.cam_yaw - 180.0, 0)
         set_camera_position(camera.position)
+
+    def _frame_points(self) -> list[Vec3]:
+        """Corners of the board slabs: the outline the camera keeps centred."""
+        half = SLAB / 2
+        return [
+            Vec3(sx * half, level * LEVEL_GAP + dy, level * BOARD_DZ + sz * half)
+            for level in self.LEVELS
+            for sx in (-1, 1)
+            for sz in (-1, 1)
+            for dy in (-0.2, -1.0)  # slab top and bottom
+        ]
+
+    def _centring_shift(self, eye: Vec3, back: Vec3, right: Vec3) -> float:
+        """How far to slide the camera (at ``eye``, looking along ``-back``) to
+        its right so the boards' outline is centred horizontally on screen."""
+        points = self._frame_points()
+        shift = 0.0
+        for _ in range(4):  # each pass cuts the error about five-fold
+            slopes = []
+            for point in points:
+                v = point - eye - right * shift
+                depth = -v.dot(back)
+                if depth > 0.1:
+                    slopes.append(v.dot(right) / depth)
+            if not slopes:
+                break
+            shift += (min(slopes) + max(slopes)) / 2 * self.cam_dist
+        return shift
 
     # ------------------------------------------------------------------ misc
 

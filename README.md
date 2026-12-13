@@ -22,12 +22,35 @@ squares, brushed-brass rails and finials, and a glowing inlay line per board
 (gold X, teal Y, crimson Z), under lantern-amber light with a cold
 Celestial-Temple glow hanging behind the boards.  The HUD is hammered-brass
 frames with chamfered corners, glyph dividers and a bundled Yrsa serif
-(`assets/fonts`, SIL OFL), kept deliberately label-light.  Lighting comes from
-custom GLSL shaders (`src/chess3d/shaders.py`) with soft contact shadows, so
-it renders identically on every GL driver (no shadow maps).  Regenerate assets
+(`assets/fonts`, SIL OFL), kept deliberately label-light.  Regenerate assets
 with `tools/gen_textures.py`, `gen_glow.py` and `gen_previews.py`.
 
 ![Promenade look](docs/preview_C.png)
+
+### Graphics
+
+Everything is lit by custom GLSL 3.30 shaders, with no extra dependencies:
+
+* **Physically based materials** (`src/chess3d/shaders.py`): GGX specular with
+  an analytic image-based environment (the lantern-lit vault, a horizon ring of
+  lanterns and the Celestial Temple), translucent alabaster with subsurface wrap
+  and veining, glossy obsidian, hammered brass with specular anti-aliasing,
+  and a procedurally plated station deck with brass inlay rings.
+* **Soft shadow maps** (`src/chess3d/render.py`): a 4096² depth map fitted
+  tightly to the boards each scene, filtered with 16-tap rotated Poisson PCF.
+* **Post-processing**: 4x MSAA HDR scene buffer, screen-space ambient occlusion
+  with a bilateral blur, dual-filter bloom, god rays from the Celestial Temple,
+  filmic highlight shoulder, colour grade, vignette and dither.
+* **Atmosphere** (`src/chess3d/atmosphere.py`): drifting, twinkling dust motes
+  rendered as one GPU-animated billboard batch.
+* **Geometry**: 64-segment lathed pieces merged per material, bevelled board
+  squares and plinths (`src/chess3d/meshes.py`), turned brass rails and finials,
+  trilinear + 8x anisotropic texture filtering.
+
+**Settings > Lighting effects** switches shadows, post-processing and dust off for
+slower machines (also `CHESS3D_GRAPHICS=low` at start-up). If the GPU cannot make
+the off-screen buffers the game falls back to plain forward lighting.
+`CHESS3D_DEBUG_VIEW=normal|shadow|light|ao|bloom` shows a single lighting term.
 
 Clicking a piece shows neon guiding highlights (they breathe gently):
 
@@ -126,7 +149,8 @@ Short sound effects come from `assets/sounds/bajoran/` (one WAV per event, see
 five-minute tracks in `assets/music/` (`quarks`, `shrine`, `nightcycle`): the
 next track is picked at random each time, every track plays once before any
 repeats, the same track never plays twice in a row, and each hand-over is a
-12-second cross-fade. Settings has toggles and volumes for effects and ambient
+12-second cross-fade. Settings > Frame rate counter shows the FPS readout in the
+top-right corner (off by default). Settings has toggles and volumes for effects and ambient
 music (both on by default). All audio is synthesised by `tools/gen_*`; set
 `CHESS3D_AMBIENCE_PACK=<name>` to loop a single track.
 
@@ -271,12 +295,16 @@ Project layout:
   `src/chess3d/modes/startrek.py` — its 3D front-end and `launch_startrek`.
 * `src/chess3d/app.py` — the single-window Ursina front-end (fixed camera,
   scene styling, HUD).
+* `src/chess3d/shaders.py` — the PBR studio shader and its scene inputs;
+  `src/chess3d/render.py` — MSAA/anisotropy setup, shadow maps and the
+  post-processing chain; `src/chess3d/atmosphere.py` — dust motes;
+  `src/chess3d/meshes.py` — bevelled boxes, rods and finials.
 * `assets/` — generated textures: `sky_gradient.png`, `floor.png`,
   `squares/light_0-3.png` and `squares/dark_0-3.png` marble variants,
   `marker_ring.png`, and `previews/` (one card render per piece type and
   colour).
 * `tools/gen_previews.py` — regenerates `assets/previews/` headlessly
-  (`xvfb-run -a -s "-screen 0 800x800x24" poetry run python tools/gen_previews.py`),
+  (`xvfb-run -a -s "-screen 0 1000x1300x24" poetry run python tools/gen_previews.py`),
   rendering each piece on black and white to matte a transparent cut-out.
 * `tools/gen_glow.py` — glow / marker / soft-shadow sprites.
 * `tools/piece_gallery.py` — dev aid: renders every piece for a quick look.

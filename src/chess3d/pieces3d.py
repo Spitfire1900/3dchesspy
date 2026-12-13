@@ -13,6 +13,10 @@ axis) plus a few primitives, so the silhouettes read as turned pieces:
 
 Profiles are lists of ``(radius, height)`` pairs from the board up;
 duplicating a point creates a sharp crease, everything else shades smooth.
+
+The parts are built once per (type, colour), then merged into one mesh per
+material and colour (:func:`build_piece_mesh` attaches copies that share the
+geometry), so a piece costs three or four draw calls instead of twenty.
 """
 
 from __future__ import annotations
@@ -20,7 +24,8 @@ from __future__ import annotations
 import functools
 import math
 
-from ursina import Entity, Mesh, Vec3, color
+from panda3d.core import NodePath
+from ursina import Entity, Mesh, Vec3, color, destroy
 
 from chess3d.engine import Color, PieceType
 
@@ -47,7 +52,7 @@ MATERIAL_OF = {
     tuple(BLACK_GLOW): 'glow',
 }
 
-SEGMENTS = 32
+SEGMENTS = 64
 
 
 def _tag(entity, col):
@@ -122,11 +127,11 @@ def _lathe(parent, profile, col, segments=SEGMENTS, arc=None):
     for i, ring in enumerate(rings):
         nr, ny = point_normals[i]
         if len(ring) == 1:
-            normals.append(Vec3(0.0, -ny, 0.0))
+            normals.append(Vec3(0.0, ny, 0.0))
             continue
         for j in range(count):
             angle = math.radians(a0) + step * j
-            normals.append(Vec3(-nr * math.sin(angle), -ny, -nr * math.cos(angle)))
+            normals.append(Vec3(nr * math.sin(angle), ny, nr * math.cos(angle)))
 
     tris: list[int] = []
     for i in range(len(rings) - 1):
@@ -150,8 +155,6 @@ def _lathe(parent, profile, col, segments=SEGMENTS, arc=None):
 
 
 def _lathe_mesh(profile, segments=SEGMENTS) -> Mesh:
-    from ursina import destroy
-
     entity = _lathe(None, profile, color.white, segments)
     mesh = entity.model
     destroy(entity)
@@ -175,14 +178,21 @@ def _box_mesh() -> Mesh:
         for cx, cy, cz in corners:
             verts.append(Vec3(cx * 0.5, cy * 0.5, cz * 0.5))
             norms.append(Vec3(*normal))
-        # Winding matches the lathe meshes: viewed from outside it runs clockwise.
-        tris += [base, base + 2, base + 1, base, base + 3, base + 2]
+        # Same winding as the lathe meshes once _make_mesh flips it.
+        tris += [base, base + 1, base + 2, base, base + 2, base + 3]
     return _make_mesh(verts, tris, norms)
 
 
 @functools.cache
 def _sphere_mesh() -> Mesh:
-    return _lathe_mesh(_sphere_profile(), 20)
+    return _lathe_mesh(_sphere_profile(24), 48)
+
+
+def _shared(mesh: Mesh) -> NodePath:
+    """A copy of a cached mesh that shares its geometry: an Entity takes
+    ownership of (reparents) the model it is given, so cached meshes are never
+    handed out directly."""
+    return mesh.copy_to(NodePath('part'))
 
 
 def _sphere_profile(steps=14):
@@ -236,7 +246,7 @@ def _loft(parent, sections, col, segments=SEGMENTS):
     outward = sum(
         n.x * (v.x - centre_x) + n.z * (v.z - centre_z) for n, v in zip(normals, verts, strict=True)
     )
-    sign = 1.0 if outward < 0 else -1.0  # Ursina's lit side is opposite the winding normal
+    sign = -1.0 if outward < 0 else 1.0  # point every normal outwards
     normals = [(n.normalized() * sign) if n.length() > 1e-9 else Vec3(0, 1, 0) for n in normals]
     mesh = _make_mesh(verts, tris, normals)
     return _tag(Entity(parent=parent, model=mesh, color=col), col)
@@ -262,7 +272,7 @@ def _cube(parent, size, x, y, z, col, rotation=(0, 0, 0)):
     return _tag(
         Entity(
             parent=parent,
-            model=_box_mesh(),
+            model=_shared(_box_mesh()),
             color=col,
             position=(x, y, z),
             scale=size,
@@ -276,7 +286,7 @@ def _sphere(parent, diameter, x, y, z, col, squash=(1, 1, 1)):
     return _tag(
         Entity(
             parent=parent,
-            model=_sphere_mesh(),
+            model=_shared(_sphere_mesh()),
             color=col,
             position=(x, y, z),
             scale=(diameter * squash[0], diameter * squash[1], diameter * squash[2]),
@@ -449,6 +459,49 @@ def _tip(root, x, y, z, length, thick, col, tilt=(0, 0, 0)):
 
 
 def build_piece_mesh(root: Entity, piece_type: PieceType, col: Color) -> None:
+    """Attach ``piece_type``'s meshes to ``root``: one child per material and
+    colour, each tagged with ``mat`` for ``apply_piece_material``."""
+    for mat, tint, model in _merged_parts(piece_type, col):
+        part = Entity(parent=root, model=model.copy_to(NodePath('piece-part')), color=tint)
+        part.mat = mat
+        part.ignore = True  # static geometry: skip it in ursina's per-frame update loop
+
+
+@functools.cache
+def _merged_parts(piece_type: PieceType, col: Color) -> tuple:
+    """Build the parts once, then flatten them into one mesh per (material, colour)."""
+    scratch = Entity()
+    _build_parts(scratch, piece_type, col)
+    groups: dict[tuple, NodePath] = {}
+    for part in _descendants(scratch):
+        if part.model is None:
+            continue
+        key = (getattr(part, 'mat', 'body'), tuple(part.color))
+        group = groups.setdefault(key, NodePath('merged'))
+        copy = part.model.copy_to(group)
+        copy.set_transform(part.get_transform(scratch))
+        copy.clear_color_scale()
+    _destroy_tree(scratch)
+    merged = []
+    for (mat, tint), group in groups.items():
+        group.flatten_strong()
+        merged.append((mat, color.rgba(*tint), group))
+    return tuple(merged)
+
+
+def _descendants(entity):
+    for child in entity.children:
+        yield child
+        yield from _descendants(child)
+
+
+def _destroy_tree(entity) -> None:
+    for child in list(entity.children):
+        _destroy_tree(child)
+    destroy(entity)
+
+
+def _build_parts(root: Entity, piece_type: PieceType, col: Color) -> None:
     """Attach the lathe and primitive parts for ``piece_type`` to ``root``."""
     white = col is Color.WHITE
     body = WHITE_BODY if white else BLACK_BODY

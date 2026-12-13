@@ -31,7 +31,7 @@ from __future__ import annotations
 import os
 import sys
 import threading
-from math import atan, cos, degrees, radians, sin, tan
+from math import cos, radians, sin
 from pathlib import Path
 from time import monotonic
 
@@ -50,11 +50,10 @@ from ursina import (
     scene,
     window,
 )
-from ursina.prefabs.sky import Sky
 from ursina.shaders.unlit_shader import unlit_shader
 
 from chess3d import app as base
-from chess3d import display
+from chess3d import atmosphere, display, meshes, render
 from chess3d.app import (
     CAPTURE_MARKER,
     CHECK_SQUARE,
@@ -67,13 +66,16 @@ from chess3d.app import (
     MOVE_MARKER,
     SELECT_CORE,
     SELECT_HALO,
+    SQUARE_BEVEL,
     TEXT_DIM,
     Chess3D,
     _asset,
     _glow,
+    build_deck,
+    build_sky,
+    set_material,
 )
 from chess3d.engine import Color, GameState, Move, MoveKind, PieceType
-from chess3d.shaders import set_camera_position, studio_shader
 from chess3d.startrek.ai import choose_move as cpu_choose_move
 from chess3d.startrek.ai import snapshot as cpu_snapshot
 from chess3d.startrek.engine import (
@@ -169,6 +171,8 @@ class StarTrekChess(Chess3D):
     PIECE_ORDER = PIECE_ORDER
     TUTORIAL_LESSONS = LESSONS
     TUTORIAL_FINISHED = FINISHED
+    CAM_CENTER, CAM_YAW, CAM_PITCH, CAM_DIST = CAM_CENTER, CAM_YAW, CAM_PITCH, CAM_DIST
+    HORIZONTAL_FOV, VERTICAL_FOV = HORIZONTAL_FOV, VERTICAL_FOV
 
     def __init__(self, on_exit=None) -> None:  # noqa: D107 - deliberately no super().__init__
         self.on_exit = on_exit
@@ -205,6 +209,7 @@ class StarTrekChess(Chess3D):
         self._rebuild_piece_entities()
         self._apply_camera()
         self.ambience.start()
+        render.skip_static_updates()
 
     # ------------------------------------------------------------------ scene
 
@@ -218,20 +223,14 @@ class StarTrekChess(Chess3D):
         return root
 
     def _build_scene(self) -> None:
-        Sky(texture=_asset('sky_gradient.png'))
-        Entity(
-            model='plane',
-            texture=_asset('floor.png'),
-            scale=(60, 1, 60),
-            position=(0, FLOOR_Y, 0),
-            shader=unlit_shader,
-        )
+        build_sky()
+        build_deck((0, FLOOR_Y, 0))
         for scale, rgba in (
             (46, (90, 120, 230, 120)),
             (22, (170, 205, 255, 170)),
             (8, (240, 248, 255, 200)),
         ):
-            _glow(
+            temple = _glow(
                 Entity(
                     model='quad',
                     texture=_asset('glow.png'),
@@ -242,6 +241,7 @@ class StarTrekChess(Chess3D):
                 ),
                 order=1,
             )
+        render.set_light_source(temple)  # god rays stream from the Temple
         self.boards = Entity(name='boards')
         self.squares: dict[tuple, Entity] = {}
         self.board_holders: dict[str, Entity] = {}
@@ -277,6 +277,9 @@ class StarTrekChess(Chess3D):
         self.pin_targets = pooled((2.2, 1, 2.2), LEVEL_MARKER, 'marker_glow.png', 32, 5)
         for outline in self.pin_targets:
             outline.board_move = None
+        render.fit_shadows(self.boards, FLOOR_Y)
+        if render.shadows() is not None:
+            atmosphere.dust_around(self.boards)
 
     def _build_board(self, name: str) -> None:
         game = self.game
@@ -290,31 +293,28 @@ class StarTrekChess(Chess3D):
         thick = 0.7 if name in MAIN_BOARDS else 0.22  # keep pieces below visible
         slab = Entity(
             parent=holder,
-            model='cube',
+            model=meshes.bevel_box((slab_w, thick, slab_w), 0.07 if thick > 0.4 else 0.04),
             color=color.white,
             texture=_asset('slab_stone.png'),
-            scale=(slab_w, thick, slab_w),
             position=(0, -0.2 - thick / 2, 0),
-            shader=studio_shader,
         )
         slab.texture_scale = (1, 1)
-        for key, val in (('gloss', 40.0), ('spec_amount', 0.25), ('reflectivity', 0.12)):
-            slab.set_shader_input(key, val)
-        slab.set_shader_input('rim_amount', 0.25)
-        slab.set_shader_input('exposure', 1.15)
+        set_material(slab, 'slab')
 
         for sx in (-1, 1):
             for horizontal in (True, False):
-                rail_scale = (
-                    (slab_w + 0.1, 0.24, 0.24) if horizontal else (0.24, 0.24, slab_w + 0.1)
-                )
                 lay_scale = (
                     (slab_w - 0.34, 0.03, 0.07) if horizontal else (0.07, 0.03, slab_w - 0.34)
                 )
                 off, lay_off = sx * (half + 0.02), sx * (half - 0.24)
                 rail_pos = Vec3(0, -0.1, off) if horizontal else Vec3(off, -0.1, 0)
                 lay_pos = Vec3(0, -0.015, lay_off) if horizontal else Vec3(lay_off, -0.015, 0)
-                self._brass_in(holder, model='cube', scale=rail_scale, position=rail_pos)
+                self._brass_in(
+                    holder,
+                    model=meshes.rod(slab_w + 0.1, 0.12),
+                    rotation=(0, 0, 90) if horizontal else (90, 0, 0),
+                    position=rail_pos,
+                )
                 inlay = Entity(
                     parent=holder,
                     model='cube',
@@ -324,6 +324,7 @@ class StarTrekChess(Chess3D):
                     shader=unlit_shader,
                 )
                 inlay.set_depth_write(True)
+                render.no_shadow(inlay)
                 _glow(
                     Entity(
                         parent=holder,
@@ -343,8 +344,7 @@ class StarTrekChess(Chess3D):
             for sz in (-1, 1):
                 self._brass_in(
                     holder,
-                    model='sphere',
-                    scale=0.30,
+                    model=meshes.finial(0.36),
                     position=(sx * (half + 0.02), -0.02, sz * (half + 0.02)),
                 )
 
@@ -355,19 +355,14 @@ class StarTrekChess(Chess3D):
             tex = f'{"light" if light else "dark"}_{(pos[0] * 7 + lr * 13 + lf * 5) % 4}.png'
             square = Entity(
                 parent=holder,
-                model='cube',
-                scale=(1, 0.2, 1),
+                model=meshes.bevel_box((1, 0.2, 1), SQUARE_BEVEL),
                 color=_tint(rgb),
                 collider='box',
                 position=(lf - (size - 1) / 2, -0.1, lr - (size - 1) / 2),
                 texture=_asset('squares', tex),
-                shader=studio_shader,
             )
-            square.set_shader_input('gloss', 90.0)
-            square.set_shader_input('spec_amount', 0.40)
-            square.set_shader_input('reflectivity', 0.16 if light else 0.34)
-            square.set_shader_input('rim_amount', 0.0)
-            square.set_shader_input('exposure', 1.40 if light else 1.30)
+            set_material(square, 'square_light' if light else 'square_dark')
+            render.no_shadow(square)
             square.square = pos
             square.base_color = _tint(rgb)
             cells.append(square)
@@ -517,16 +512,21 @@ class StarTrekChess(Chess3D):
                 self.cam_target.y = CAM_CENTER.y
                 self._apply_camera()
 
-    def _apply_camera(self) -> None:
-        aspect = window.aspect_ratio
-        t_h = tan(radians(HORIZONTAL_FOV) / 2)
-        t_v = tan(radians(VERTICAL_FOV) / 2)
-        camera.fov = degrees(2 * atan(max(t_h, t_v * aspect)))
-        yaw, pitch = radians(self.cam_yaw), radians(self.cam_pitch)
-        offset = Vec3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch)) * self.cam_dist
-        camera.position = self.cam_target + offset
-        camera.rotation = (self.cam_pitch, self.cam_yaw - 180.0, 0)
-        set_camera_position(camera.position)
+    def _frame_points(self) -> list[Vec3]:
+        """Slab corners of the tower as set up (attack boards on their starting
+        pins), which the inherited _apply_camera keeps centred on screen.  Fixed,
+        so the view never jumps when an attack board moves."""
+        points = []
+        for name, size in [(n, 4) for n in MAIN_BOARDS] + [(n, 2) for n in ATTACK_BOARDS]:
+            base_pos = pin_base(ATTACK_BOARDS[name][1]) if size == 2 else (*MAIN_BOARDS[name], 1)
+            c = _center(base_pos, size)
+            half = (size + 0.4) / 2
+            thick = 0.7 if size == 4 else 0.22
+            for sx in (-1, 1):
+                for sz in (-1, 1):
+                    for dy in (-0.2, -0.2 - thick):
+                        points.append(Vec3(c.x + sx * half, c.y + dy, c.z + sz * half))
+        return points
 
     # -------------------------------------------------------------------- HUD
 

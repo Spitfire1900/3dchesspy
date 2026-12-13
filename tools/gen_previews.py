@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / 'src'))
 from PIL import Image  # noqa: E402
 from ursina import Entity, Ursina, Vec3, application, camera, color, destroy, invoke, window  # noqa: E402
 
+from chess3d import render  # noqa: E402
 from chess3d.app import PIECE_HEIGHT, apply_piece_material  # noqa: E402
 from chess3d.engine import Color, PieceType  # noqa: E402
 from chess3d.pieces3d import build_piece_mesh  # noqa: E402
@@ -36,6 +37,8 @@ OUT.mkdir(parents=True, exist_ok=True)
 JOBS = [(t, c) for t in PIECE_HEIGHT for c in (Color.WHITE, Color.BLACK)]
 SIZE = (960, 1200)  # rendered at 2x, then downsampled
 # Knight / cannon / galley read best side-on; the rest from a three-quarter view.
+# The game's key light sits behind-left of this camera; light icons from the front.
+ICON_KEY = Vec3(-0.35, 0.70, -0.62)
 YAW = {PieceType.KNIGHT: -90, PieceType.CANNON: -75, PieceType.GALLEY: -60}
 
 
@@ -75,6 +78,7 @@ def matte(black: Path, white: Path, dest: Path) -> None:
 
 
 def main() -> None:
+    render.configure()  # MSAA + mipmaps, as in the game
     app = Ursina(title='preview gen', borderless=False, fullscreen=False, development_mode=False)
     application.asset_folder = ROOT
     window.size = SIZE
@@ -94,6 +98,13 @@ def main() -> None:
         )
         build_piece_mesh(root, piece_type, piece_color)
         apply_piece_material(root, piece_color is Color.WHITE)
+        for part in root.children:  # key light from front-left of this camera
+            part.set_shader_input('key_dir', ICON_KEY)
+            if piece_color is Color.WHITE:  # no tonemapping here: keep the stone off white
+                exposure = float(part.get_shader_input('exposure'))
+                part.set_shader_input('exposure', exposure * 0.8)
+            if getattr(part, 'mat', '') == 'glow':  # no bloom either: keep the Orb's hue
+                part.set_shader_input('emission', 0.35)
         state['piece'] = root
         camera.fov = 22
         dist = max(height, 1.3) * 3.6

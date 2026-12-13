@@ -122,6 +122,9 @@ def _aspect_changed() -> None:
 
 def open_window(title: str) -> Ursina:
     """Create the game window (every launch path comes through here)."""
+    from chess3d import render
+
+    render.configure()
     app = Ursina(
         title=title,
         borderless=False,
@@ -129,6 +132,7 @@ def open_window(title: str) -> Ursina:
         development_mode=False,
         vsync=True,
     )
+    window.fps_counter.enabled = False  # hidden from the first frame; Settings turns it on
     try:
         app.accept('aspectRatioChanged', _aspect_changed)
         _keys.accept('buttonDown', lambda key: key == 'f11' and toggle())
@@ -137,4 +141,5 @@ def open_window(title: str) -> Ursina:
         _apply(is_fullscreen())
     except Exception as exc:  # noqa: BLE001 - a window-system quirk must not stop the game
         print('display setup failed:', exc, file=sys.stderr)
+    render.install(application.base)
     return app

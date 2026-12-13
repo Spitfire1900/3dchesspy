@@ -202,17 +202,11 @@ sky = Image.alpha_composite(sky, glowl.filter(ImageFilter.GaussianBlur(18)))
 sky.convert('RGB').save(os.path.join(ROOT, 'sky_gradient.png'))
 
 # --------------------------------------------------------------------- floor
-# Dark burgundy station deck: a faint brass-inlaid grid, warm pooled light and
-# a radial alpha fade so the plane dissolves into the backdrop.
+# Dark burgundy station deck: warm pooled light and a radial alpha fade so the
+# plane dissolves into the backdrop.  The plate seams and brass inlay rings are
+# drawn by the studio shader (``deck`` input), sharp at any distance.
 FW = 1024
 floor = Image.new('RGB', (FW, FW), (28, 11, 22))
-df = ImageDraw.Draw(floor)
-step = FW // 16
-for i in range(0, FW + 1, step):
-    df.line([(i, 0), (i, FW)], fill=(48, 24, 28), width=2)
-    df.line([(0, i), (FW, i)], fill=(48, 24, 28), width=2)
-for r in (150, 330):  # concentric brass inlay rings
-    df.ellipse((512 - r, 512 - r, 512 + r, 512 + r), outline=(150, 108, 52), width=2)
 floor = floor.convert('RGBA')
 glow = Image.new('RGBA', (FW, FW), (0, 0, 0, 0))
 dg = ImageDraw.Draw(glow)

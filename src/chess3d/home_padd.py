@@ -17,7 +17,7 @@ import sys
 from math import atan, cos, degrees, radians, sin, tan
 from time import monotonic
 
-from panda3d.core import NodePath
+from panda3d.core import FrameBufferProperties, NodePath
 from PIL import Image, ImageDraw
 from ursina import (
     Button,
@@ -35,6 +35,7 @@ from ursina import (
 )
 from ursina.shaders.unlit_shader import unlit_shader
 
+from chess3d import meshes
 from chess3d import modes as registry
 from chess3d.engine import Color, Game, PieceType
 from chess3d.startrek.engine import ATTACK_BOARDS, MAIN_BOARDS, TriDGame
@@ -135,7 +136,13 @@ class Preview:
         self.app = app
         base = application.base
         self.np = NodePath('padd_preview')  # NOT under render: invisible to the main view
-        self.buf = base.win.make_texture_buffer('padd_pv', PV_W, PV_H)
+        fbp = FrameBufferProperties()
+        fbp.set_rgba_bits(8, 8, 8, 8)
+        fbp.set_depth_bits(24)
+        fbp.set_multisamples(4)  # resolved into the texture each frame
+        self.buf = base.win.make_texture_buffer('padd_pv', PV_W, PV_H, fbp=fbp)
+        if self.buf is None:  # driver without multisampled buffers
+            self.buf = base.win.make_texture_buffer('padd_pv', PV_W, PV_H)
         self.buf.set_sort(-20)
         self.buf.set_clear_color((0.07, 0.02, 0.07, 1))
         self.buf.set_clear_color_active(True)
@@ -156,6 +163,18 @@ class Preview:
                              color=color.rgba32(*rgba), scale=scale, position=(34, 20, 160)),
                       order=1)  # fmt: skip
             g.set_depth_test(False)
+        from chess3d import render
+        from chess3d.shaders import ensure_scene_inputs
+
+        ensure_scene_inputs(self.np)
+        self.np.set_shader_input('haze', (0.075, 0.026, 0.030, 0.006))
+        self.np.set_shader_input('haze_start', 60.0)
+        self.shadows = None
+        if render.shadows() is not None:  # same quality level as the game itself
+            try:
+                self.shadows = render.ShadowRig(self.np, size=2048, name='padd')
+            except Exception as exc:  # noqa: BLE001 - the preview works unshadowed
+                print('preview shadows disabled:', exc, file=sys.stderr)
         self.stages: dict[str, Entity] = {}
         self.current: str | None = None
         self.spin = 0.0
@@ -166,48 +185,35 @@ class Preview:
         }
 
     # -- building blocks (kept tiny; the look matches the game's board frame)
-    def _studio(self, entity: Entity, gloss=60.0, spec=0.6, refl=0.3, metal=0.0, expo=1.15):
-        from chess3d.shaders import studio_shader
-
-        entity.shader = studio_shader
-        entity.set_shader_input('gloss', gloss)
-        entity.set_shader_input('spec_amount', spec)
-        entity.set_shader_input('reflectivity', refl)
-        entity.set_shader_input('rim_amount', 0.25)
-        entity.set_shader_input('exposure', expo)
-        if metal:
-            entity.set_shader_input('metal', metal)
-        return entity
-
     def _brass(self, parent, **kw):
-        from chess3d.app import BRASS_RGB, _white_texture
+        from chess3d.app import BRASS_RGB, _white_texture, set_material
 
         e = Entity(parent=parent, color=color.rgb32(*BRASS_RGB), texture=_white_texture(), **kw)
-        return self._studio(e, 70.0, 0.9, 0.55, 1.0, 1.0)
+        return set_material(e, 'brass')
 
     def _board(self, parent, cells, center, rgb, edge_rgb, dark=False, thick=0.8):
         """Stone slab, checker top, brass rails and a glowing inlay line."""
         from chess3d.app import _asset as game_asset
-        from chess3d.app import _glow
+        from chess3d.app import _glow, set_material
 
         cx, cy, cz = center
         slab_edge = cells + 0.4
-        slab = Entity(parent=parent, model='cube', texture=game_asset('slab_stone.png'),
-                      scale=(slab_edge, thick, slab_edge), position=(cx, cy - 0.2 - thick / 2, cz))  # fmt: skip
+        slab = Entity(parent=parent, model=meshes.bevel_box((slab_edge, thick, slab_edge), 0.07 if thick > 0.4 else 0.04),
+                      texture=game_asset('slab_stone.png'), position=(cx, cy - 0.2 - thick / 2, cz))  # fmt: skip
         slab.texture_scale = (2, 1)
-        self._studio(slab, 40.0, 0.25, 0.12)
+        set_material(slab, 'slab')
         top = Entity(parent=parent, model='plane', texture=_board_texture(cells),
                      scale=(cells, 1, cells), position=(cx, cy + 0.0, cz))  # fmt: skip
-        self._studio(top, 90.0, 0.4, 0.2, expo=1.35)
+        set_material(top, 'square_light')
         half = slab_edge / 2
         for sgn in (-1, 1):
             for horiz in (True, False):
-                rs = (slab_edge + 0.1, 0.26, 0.26) if horiz else (0.26, 0.26, slab_edge + 0.1)
                 ls = (cells - 0.1, 0.03, 0.07) if horiz else (0.07, 0.03, cells - 0.1)
                 off, lo = sgn * (half + 0.02), sgn * (half - 0.26)
                 rp = (cx, cy - 0.1, cz + off) if horiz else (cx + off, cy - 0.1, cz)
                 lp = (cx, cy - 0.015, cz + lo) if horiz else (cx + lo, cy - 0.015, cz)
-                self._brass(parent, model='cube', scale=rs, position=rp)
+                self._brass(parent, model=meshes.rod(slab_edge + 0.1, 0.13),
+                            rotation=(0, 0, 90) if horiz else (90, 0, 0), position=rp)  # fmt: skip
                 Entity(parent=parent, model='cube', color=color.rgba32(*edge_rgb, 255),
                        scale=ls, position=lp, shader=unlit_shader)  # fmt: skip
                 _glow(Entity(parent=parent, model='cube', color=color.rgba32(*rgb, 120),
@@ -215,7 +221,7 @@ class Preview:
                              position=lp, texture=game_asset('glow_square.png')), order=3)  # fmt: skip
         for sx in (-1, 1):
             for sz in (-1, 1):
-                self._brass(parent, model='sphere', scale=0.34,
+                self._brass(parent, model=meshes.finial(0.40),
                             position=(cx + sx * (half + 0.02), cy - 0.02, cz + sz * (half + 0.02)))  # fmt: skip
 
     def _piece(self, parent, ptype, col, x, y, z, scale=1.2):
@@ -229,8 +235,8 @@ class Preview:
         build_piece_mesh(root, ptype, col)
         apply_piece_material(root, col is Color.WHITE)
         sh = Entity(parent=parent, model='plane', texture=game_asset('shadow_soft.png'),
-                    color=color.rgba32(0, 0, 8, 130), shader=unlit_shader,
-                    position=(x - 0.2, y + 0.012, z - 0.15), scale=(1.0 * scale / 1.2, 1, 1.2 * scale / 1.2))  # fmt: skip
+                    color=color.rgba32(0, 0, 8, 105), shader=unlit_shader,
+                    position=(x, y + 0.012, z), scale=0.92 * scale / 1.2)  # fmt: skip
         _soft(sh, order=10)
 
     def _backdrop(self, parent, floor_rgb, extent=26):
@@ -305,6 +311,8 @@ class Preview:
                 self.stages[mode_id] = Entity(parent=self.stage_root)
         for key, stage in self.stages.items():
             stage.enabled = key == mode_id
+        if self.shadows is not None:
+            self.shadows.fit(self.stages[mode_id], floor_y=None)
         self.current = mode_id
         self.spin = 0.0
         self.update(0.0)  # camera_pos must exist before the first render
@@ -331,6 +339,9 @@ class Preview:
             application.base.graphics_engine.remove_window(self.buf)
         except Exception:  # noqa: BLE001
             pass
+        if self.shadows is not None:
+            self.shadows.destroy()
+            self.shadows = None
         # the preview's Entities live under a private NodePath: free them explicitly
         for stage in self.stages.values():
             destroy_tree(stage)

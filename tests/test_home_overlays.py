@@ -66,3 +66,16 @@ def test_settings_carry_over_to_other_modes():
     assert other.sound.volume == first.sound.volume != SoundBank().volume
     assert other.ambience.volume == first.ambience.volume != Ambience().volume
     assert other.settings_buttons['music'].text == 'Off'
+
+
+def test_frame_rate_counter_is_off_by_default_and_follows_the_setting(monkeypatch):
+    counter = SimpleNamespace(enabled=True)
+    monkeypatch.setattr(base.window, 'fps_counter', counter, raising=False)
+    assert ('fps', 'Frame rate counter') in base.Chess3D.SETTINGS_ROWS
+    chess = front_end()
+    chess._apply_settings()
+    assert not counter.enabled and chess.settings_buttons['fps'].text == 'Off'
+    chess._toggle_setting('fps')
+    assert counter.enabled
+    chess._toggle_setting('fps')
+    assert not counter.enabled
